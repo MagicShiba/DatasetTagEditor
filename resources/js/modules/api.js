@@ -290,6 +290,18 @@ export async function revealInExplorer(p) {
     }
 }
 
+// 用系统默认关联程序打开文件（图片即默认看图工具）
+export async function openWithDefaultApp(p) {
+    try {
+        const clean = String(p || "").replace(/"/g, "");
+        if (!clean) return false;
+        await Neutralino.os.open(clean);
+        return true;
+    } catch (e) {
+        return false;
+    }
+}
+
 // ---------------- 目录挂载（静态服务器路由） ----------------
 // 注意 Neutralino 的三条实现细节（均会导致图片 404，且「有时才出现」）：
 // 1) 路由是前缀匹配：pathname.find(mountedPath) == 0，所以前缀不能互为前缀。

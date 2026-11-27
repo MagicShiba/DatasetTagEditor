@@ -3,6 +3,14 @@ import { initApp } from "./modules/app.js";
 import { setupUI, checkBeforeExit } from "./modules/ui.js";
 import { applyI18n } from "./modules/i18n.js";
 
+// 通知独立相似图窗口释放自己拥有的后端；父进程监测另作异常退出兜底。
+async function notifySimilarFinderExit() {
+    try {
+        const parentPid = await Neutralino.app.getProcessId();
+        await Neutralino.events.broadcast("similarFinderParentExit", { parentPid });
+    } catch (e) { console.warn("相似图退出通知失败", e); }
+}
+
 // 始终注册 windowClose 处理，否则刷新/自动重载后无法关闭窗口。
 // 刷新后 window.NL_TOKEN 可能为空（tokenSecurity 为 one-time 时服务端仅首次注入 token），
 // 但 Neutralino.init() 会从 sessionStorage 取回 token，所以初始化与事件注册都不能以 window.NL_TOKEN 为条件。
@@ -11,10 +19,12 @@ Neutralino.events.on("windowClose", async () => {
     try {
         const ok = await checkBeforeExit();
         if (ok) {
+            await notifySimilarFinderExit();
             Neutralino.app.exit();
         }
     } catch (e) {
-        // 检测出错时按原行为直接退出
+        // 检测出错时仍先通知后端退出。
+        await notifySimilarFinderExit();
         Neutralino.app.exit();
     }
 });

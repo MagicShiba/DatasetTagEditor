@@ -1,0 +1,651 @@
+/* similar_finder.css - 相似图查找窗口（复用 style.css 的主题变量与 .btn） */
+
+html, body {
+    height: 100%;
+    overflow: hidden;
+}
+
+.sf-app {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+}
+
+.sf-spacer {
+    flex: 1 1 auto;
+}
+
+/* ---------------- 主体两栏 ---------------- */
+
+.sf-main {
+    flex: 1 1 auto;
+    display: flex;
+    min-height: 0;
+}
+
+/* 浏览结果时左栏保持紧凑；编辑目录时（.sf-edit-dir）加宽，让路径和状态列都放得下 */
+.sf-side {
+    flex: 0 0 300px;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    border-right: 1px solid var(--border);
+    background: var(--bg-panel);
+    transition: flex-basis 0.16s ease;
+}
+
+.sf-app.sf-edit-dir .sf-side {
+    flex-basis: clamp(560px, 64%, 840px);
+}
+
+.sf-side-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 6px;
+}
+
+.sf-side-foot {
+    flex: 0 0 auto;
+    padding: 10px 12px;
+    border-top: 1px solid var(--border);
+}
+
+.sf-scan {
+    width: 100%;
+    padding: 8px 12px;
+    font-size: 13px;
+}
+
+/* 缓存操作：清除按钮 + 当前缓存目录（路径可点，用来在资源管理器里打开） */
+.sf-cache-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px;
+}
+
+.sf-cache-path {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: 11px;
+    color: var(--text-dim);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
+    user-select: none;
+}
+
+.sf-cache-path:hover {
+    color: var(--text);
+    text-decoration: underline;
+}
+
+.sf-block {
+    margin-bottom: 18px;
+}
+
+.sf-block-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-dim);
+    text-transform: none;
+}
+
+.sf-block-actions {
+    display: flex;
+    gap: 6px;
+}
+
+.sf-hint {
+    margin-top: 6px;
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--text-dim);
+}
+
+/* ---------------- 目录列表（位于左栏顶部，编辑时列变多） ---------------- */
+
+.sf-directory {
+    flex: 0 0 auto;
+    min-height: 0;
+    padding: 6px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-panel);
+}
+.sf-directory .sf-block { margin-bottom: 0; }
+.sf-directory .sf-block-head { margin-bottom: 4px; }
+
+/* 纵向滚动条与表头共享容器，列不会错位 */
+.sf-table-wrap {
+    overflow: auto;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    max-height: 190px;
+    scrollbar-gutter: stable;
+}
+.sf-app.sf-edit-dir .sf-table-wrap { max-height: min(46vh, 420px); }
+
+/* 紧凑态：每行只留 图标 / 路径 / 状态 三列（行高与间距压到最小） */
+.sf-table-head, .sf-root-row, .sf-exclude-row {
+    display: grid;
+    grid-template-columns: 18px minmax(0, 1fr) 56px;
+    align-items: center;
+    column-gap: 3px;
+    min-width: 0;
+    padding: 1px 5px;
+    min-height: 24px;
+    box-sizing: border-box;
+}
+/* 编辑态：展开全部状态列 + 叉号（列宽压紧，常见窗口宽度下不用横向滚动） */
+.sf-app.sf-edit-dir .sf-table-head,
+.sf-app.sf-edit-dir .sf-root-row,
+.sf-app.sf-edit-dir .sf-exclude-row {
+    grid-template-columns: 18px minmax(108px, 1fr) 46px 42px 42px 52px 74px 60px 16px 20px;
+    min-width: 514px;
+}
+/* 排除行只有 图标 / 路径 / 状态 / 叉号，编辑态靠 grid-column 对齐主表 */
+.sf-exclude-row { grid-template-columns: 18px minmax(0, 1fr) 56px 24px; }
+.sf-app.sf-edit-dir .sf-exclude-row > .sf-icon-btn { grid-column: 10; justify-self: center; }
+
+/* 收起时隐藏右侧的状态列按钮与操作按钮 */
+.sf-app:not(.sf-edit-dir) .sf-col-opt,
+.sf-app:not(.sf-edit-dir) .sf-root-ops,
+.sf-app:not(.sf-edit-dir) .sf-directory-help { display: none; }
+
+.sf-table-head { background: var(--bg-input); border-bottom: 1px solid var(--border); font-size: 12px; position: sticky; top: 0; z-index: 1; }
+.sf-table-head span { text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sf-table-head span.sf-col-path { text-align: left; }
+.sf-table-head .sf-col-grip { font-size: 11px; letter-spacing: -1px; color: var(--text-dim); opacity: 0.75; }
+.sf-root-row:nth-child(even), .sf-exclude-row { background: var(--bg-input); }
+.sf-root-row:hover { background: var(--accent-soft); }
+
+/* 拖动排序：⋮⋮ 是拖动把手，整行也可起拖（输入框里拖是选文字，不触发排序） */
+.sf-root-row input { cursor: text; }
+.sf-drag-handle {
+    grid-column: 9; grid-row: 1;        /* 固定在 ✕ 左侧那一列 */
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 16px; min-width: 16px; align-self: stretch; min-height: 20px;
+    font-size: 12px; line-height: 1; letter-spacing: -1px;
+    color: var(--text-dim); opacity: 0.75;
+    cursor: grab; user-select: none; -webkit-user-select: none;
+    justify-self: center;
+}
+/* 目录表收起时不显示拖动把手（此时也没有状态列，排序无意义） */
+.sf-app:not(.sf-edit-dir) .sf-drag-handle { display: none; }
+.sf-root-row:hover .sf-drag-handle { opacity: 1; color: var(--accent); }
+.sf-drag-handle:active,
+.sf-root-row.sf-dragging .sf-drag-handle { cursor: grabbing; opacity: 1; }
+.sf-root-row.sf-dragging { opacity: 0.4; }
+.sf-root-row.sf-drop-before { box-shadow: inset 0 2px 0 var(--accent); }
+.sf-root-row.sf-drop-after { box-shadow: inset 0 -2px 0 var(--accent); }
+.sf-root-path-input[type="text"], input.sf-exclude-input {
+    width: 100%; min-width: 0; box-sizing: border-box;
+    border: 1px solid transparent; border-radius: 3px;
+    color: var(--text); background: transparent;
+    text-overflow: ellipsis;
+}
+.sf-root-path-input:focus, input.sf-exclude-input:focus { border-color: var(--accent); outline: none; background: var(--bg-input); }
+.sf-root-path-input::placeholder { color: var(--text-dim); opacity: 0.7; }
+.sf-excluded .sf-root-path-input, .sf-exclude-input, .sf-exclude-status { color: var(--danger); }
+.sf-exclude-status { text-align: center; font-size: 11px; }
+.sf-state-toggle.btn {
+    min-width: 0; width: 100%; padding: 0 3px; min-height: 20px;
+    font-size: 11px; line-height: 18px; white-space: nowrap; margin: 0;
+}
+.sf-state-toggle.active { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.sf-root-ops { display: flex; justify-content: flex-end; gap: 2px; white-space: nowrap; }
+/* 操作列只剩一个叉号，固定 20px 正好填满列宽，左右不留空白 */
+.sf-root-ops .btn {
+    width: 20px; padding: 0; font-size: 11px; min-height: 20px; line-height: 18px;
+    white-space: nowrap; flex-shrink: 0; margin: 0; text-align: center;
+}
+/* 行首文件夹图标：无边框、无内边距，只留图标本身 */
+.sf-dir-pick.btn {
+    width: 20px; min-width: 20px; min-height: 20px; padding: 0; margin: 0;
+    justify-self: start; font-size: 14px; line-height: 1;
+    display: inline-flex; align-items: center; justify-content: center;
+    background: transparent; border-color: transparent;
+}
+.sf-dir-pick.btn:hover { background: var(--hover-bg); border-color: transparent; }
+/* 移除统一用叉号，窄一点 */
+.sf-icon-btn.btn {
+    width: 20px; min-width: 20px; min-height: 20px; padding: 0; font-size: 12px;
+    line-height: 18px; justify-self: center;
+}
+.sf-icon-btn.btn:hover { color: var(--danger); border-color: var(--danger); }
+/* 表头下方的“+ 添加目录”：直接插入空行，不走系统对话框 */
+.sf-add-row.btn { display: block; width: 100%; margin-top: 4px; padding: 2px 6px; font-size: 12px; text-align: center; }
+.sf-root-empty { font-size: 12px; color: var(--text-dim); padding: 14px 10px; text-align: center; line-height: 1.6; }
+.sf-directory-help { display: flex; flex-wrap: wrap; column-gap: 18px; row-gap: 2px; }
+.sf-directory-help span { white-space: normal; }
+
+/* ---------------- 相似度判定 ---------------- */
+
+.sf-select {
+    width: 100%;
+    padding: 5px 6px;
+    background: var(--bg-input);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    font-size: 12px;
+}
+
+/* 预设档位：只是把四项数值填进去 */
+.sf-preset-row { display: flex; align-items: center; gap: 6px; }
+.sf-preset-label { flex: 0 0 auto; font-size: 12px; color: var(--text-dim); }
+.sf-preset-row .sf-select { flex: 1 1 auto; width: auto; min-width: 0; padding: 3px 5px; }
+
+.sf-mode-desc {
+    margin-top: 4px;
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--text-dim);
+}
+
+/* 四项阈值：名称 + 滑块 + 数字，说明在下一行 */
+.sf-th-list { display: flex; flex-direction: column; gap: 4px; margin: 7px 0 3px; }
+.sf-th-row {
+    display: grid;
+    grid-template-columns: auto minmax(48px, 1fr) 40px;
+    grid-template-areas:
+        "head range num"
+        "desc desc desc";
+    align-items: center;
+    column-gap: 6px;
+}
+.sf-th-head {
+    grid-area: head;
+    display: flex; align-items: center; gap: 4px;
+    font-size: 12px; cursor: pointer; white-space: nowrap;
+}
+.sf-th-head input[type="checkbox"] {
+    width: 13px; height: 13px; margin: 0;
+    accent-color: var(--accent); cursor: pointer;
+}
+.sf-th-range {
+    grid-area: range;
+    width: 100%; height: 14px; margin: 0;
+    accent-color: var(--accent); cursor: pointer;
+}
+.sf-th-num {
+    grid-area: num;
+    width: 100%; height: 18px; padding: 0 2px;
+    font-size: 11px; text-align: center;
+    color: var(--text); background: var(--bg-panel);
+    border: 1px solid var(--border); border-radius: 3px;
+    box-sizing: border-box;
+}
+.sf-th-num:focus { border-color: var(--accent); outline: none; }
+.sf-th-desc {
+    grid-area: desc;
+    font-size: 10px; line-height: 1.4;
+    color: var(--text-dim);
+    overflow: hidden; text-overflow: ellipsis;
+}
+/* 关掉的项整体变淡，表示不参与判定 */
+.sf-th-row.sf-th-off { opacity: 0.55; }
+.sf-th-row.sf-th-off .sf-th-num { cursor: not-allowed; }
+
+.sf-check-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+/* ---------------- 结果区 ---------------- */
+
+.sf-content {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+}
+
+.sf-toolbar {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 8px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-panel);
+}
+
+.sf-summary {
+    flex: 1 1 auto;
+    font-size: 12px;
+    color: var(--text-dim);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.sf-view-toggle {
+    display: flex;
+    flex: 0 0 auto;
+}
+/* 两个按钮拼成一段，选中的那个高亮 */
+.sf-view-toggle .btn {
+    border-radius: 0;
+    margin-left: -1px;
+    padding: 1px 9px;
+}
+.sf-view-toggle .btn:first-child { border-radius: 3px 0 0 3px; margin-left: 0; }
+.sf-view-toggle .btn:last-child { border-radius: 0 3px 3px 0; }
+.sf-view-toggle .btn.active {
+    position: relative; z-index: 1;
+    color: var(--accent); border-color: var(--accent); background: var(--accent-soft);
+}
+
+.sf-toolbar-actions {
+    display: flex;
+    gap: 6px;
+    flex: 0 0 auto;
+}
+
+.sf-progress {
+    flex: 0 0 auto;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+}
+
+.sf-progress-bar {
+    height: 4px;
+    border-radius: 2px;
+    background: var(--bg-input);
+    overflow: hidden;
+}
+
+.sf-progress-fill {
+    height: 100%;
+    width: 0;
+    background: var(--accent);
+    transition: width 0.2s linear;
+}
+
+.sf-progress-text {
+    margin-top: 5px;
+    font-size: 11px;
+    color: var(--text-dim);
+}
+
+/* 当前正在解码的文件：几万张时只靠计数看不出在动，这行给个明确反馈 */
+.sf-progress-cur {
+    margin-top: 2px;
+    font-size: 11px;
+    color: var(--text-dim);
+    opacity: 0.75;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.sf-groups {
+    flex: 1 1 auto;
+    overflow-y: auto;
+}
+
+.sf-empty {
+    margin: 40px auto;
+    max-width: 420px;
+    text-align: center;
+    font-size: 13px;
+    line-height: 1.7;
+    color: var(--text-dim);
+    white-space: pre-line;      /* 诊断信息是多行的，保留换行 */
+}
+
+/* ---------------- 分组卡片 ---------------- */
+
+.sf-group {
+    border: 1px solid var(--border);
+    background: var(--bg-panel);
+    overflow: hidden;
+}
+
+.sf-group-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 2px 7px;
+    min-height: 24px;
+    border-bottom: 1px solid var(--border);
+    white-space: nowrap;        /* 组头一律单行，窄窗口时截断而不是换行 */
+    overflow: hidden;
+}
+.sf-group-head > .btn { flex: 0 0 auto; }
+
+.sf-badge {
+    font-size: 11px;
+    padding: 1px 7px;
+    border-radius: 3px;
+    border: 1px solid transparent;
+}
+
+.sf-badge.exact {
+    background: var(--danger-soft);
+    color: #ff8a8a;
+    border-color: rgba(220, 53, 69, 0.45);
+}
+
+.sf-badge.similar {
+    background: var(--accent-soft);
+    color: var(--accent);
+    border-color: rgba(13, 110, 253, 0.4);
+}
+
+.sf-group-meta {
+    flex: 0 0 auto;
+    font-size: 12px;
+    color: var(--text);
+}
+
+.sf-group-dist {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 11px;
+    color: var(--text-dim);
+}
+
+.sf-items {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 3px;
+}
+
+/* ---------------- 单个文件卡片 ---------------- */
+
+.sf-item {
+    position: relative;
+    width: 122px;
+    border: 2px solid var(--border);
+    overflow: hidden;
+    background: var(--bg-input);
+    cursor: pointer;
+    transition: border-color 0.12s, box-shadow 0.12s;
+}
+
+.sf-item:hover {
+    border-color: var(--text-dim);
+}
+
+.sf-item.selected {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent) inset;
+}
+
+.sf-item.sf-protected {
+    border-color: rgba(230, 175, 40, 0.55);
+}
+
+.sf-item.sf-keep {
+    border-color: rgba(63, 185, 80, 0.5);
+}
+
+.sf-thumb {
+    display: block;
+    width: 100%;
+    height: 82px;
+    object-fit: contain;
+    background: var(--image-stage-bg);
+}
+
+.sf-thumb-fail {
+    background: repeating-linear-gradient(45deg, var(--bg-panel), var(--bg-panel) 6px, var(--bg-input) 6px, var(--bg-input) 12px);
+}
+
+.sf-role {
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    font-size: 10px;
+    line-height: 1.4;
+    padding: 0 5px;
+    border-radius: 3px;
+    background: rgba(0, 0, 0, 0.62);
+    color: #fff;
+}
+
+.sf-role-protected {
+    background: rgba(184, 134, 11, 0.85);
+}
+
+.sf-role-keep {
+    background: rgba(35, 134, 54, 0.85);
+}
+
+.sf-role-dup {
+    background: rgba(160, 40, 50, 0.85);
+}
+
+.sf-check {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    width: 16px;
+    height: 16px;
+    cursor: pointer;
+    accent-color: var(--accent);
+}
+
+.sf-item-name {
+    font-size: 11px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.sf-item-meta {
+    font-size: 10px;
+    color: var(--text-dim);
+}
+
+/* 列表模式才显示的完整路径 */
+.sf-item-path { display: none; }
+
+/* ---------------- 列表显示 ---------------- */
+
+.sf-items.sf-list {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    gap: 1px;
+    padding: 2px;
+}
+/* 一行一个文件：缩略图 / 文件名 / 路径 / 详情 / 角色 / 勾选 */
+.sf-items.sf-list .sf-item {
+    width: auto;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 1px 5px 1px 2px;
+    border-radius: 3px;
+    border-color: transparent;
+    min-height: 0;
+}
+.sf-items.sf-list .sf-item:hover { border-color: var(--border); }
+.sf-items.sf-list .sf-item.selected { border-color: var(--accent); box-shadow: none; background: var(--accent-soft); }
+.sf-items.sf-list .sf-thumb {
+    order: 0; flex: 0 0 36px; width: 36px; height: 26px;
+    border-radius: 2px; background: var(--image-stage-bg);
+}
+.sf-items.sf-list .sf-item-name {
+    order: 10; flex: 0 1 auto; max-width: 42%; padding: 0;
+    font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.sf-items.sf-list .sf-item-path {
+    order: 20; flex: 1 1 auto; min-width: 0; padding: 0;
+    display: block; font-size: 11px; color: var(--text-dim);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left;
+}
+.sf-items.sf-list .sf-item-meta {
+    order: 30; flex: 0 0 auto; padding: 0;
+    font-size: 11px; white-space: nowrap;
+}
+.sf-items.sf-list .sf-role {
+    order: 40; position: static; flex: 0 0 auto;
+    font-size: 10px; padding: 0 4px;
+}
+.sf-items.sf-list .sf-check {
+    order: 50; position: static; flex: 0 0 auto; width: 14px; height: 14px;
+}
+
+/* ---------------- 底部提示 / 浮层提示 ---------------- */
+
+.sf-more {
+    flex: 0 0 auto;
+    padding: 3px 10px 6px;
+    font-size: 11px;
+    color: var(--text-dim);
+    text-align: center;
+}
+
+.sf-toast {
+    position: fixed;
+    left: 50%;
+    bottom: 26px;
+    transform: translateX(-50%) translateY(12px);
+    max-width: 70vw;
+    padding: 8px 16px;
+    border-radius: var(--radius);
+    background: var(--popup-bg);
+    border: 1px solid var(--border);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+    font-size: 12.5px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.18s, transform 0.18s;
+    z-index: 50;
+}
+
+.sf-toast.show {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+}
+
+.sf-toast.error {
+    color: var(--toast-error-text);
+    border-color: var(--danger);
+}
+
+.sf-toast.success {
+    color: var(--toast-success-text);
+    border-color: var(--success);
+}
+
+.sf-toast.warn {
+    color: #e0b33a;
+    border-color: rgba(230, 175, 40, 0.6);
+}

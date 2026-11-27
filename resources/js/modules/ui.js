@@ -1670,6 +1670,30 @@ function initExtraTools() {
             window.open("bbox_studio.html", "_blank", "width=1280,height=800");
         }
     });
+    // 相似图查找：启动独立的应用程序级窗口（后端由该窗口自己拉起）
+    const similarFinderBtn = document.getElementById("btn_open_similar_finder");
+    if (similarFinderBtn) similarFinderBtn.addEventListener("click", async () => {
+        try {
+            const parentPid = await Neutralino.app.getProcessId();
+            await Neutralino.window.create(`/similar_finder.html?parentPid=${parentPid}`, {
+                title: t("extra_tools.similar_finder_title") || "相似图查找",
+                width: 1360,
+                height: 860,
+                minWidth: 900,
+                minHeight: 560,
+                enableInspector: true,
+                borderless: false,
+                resizable: true,
+                maximizable: true,
+                hidden: true,
+                exitProcessOnClose: true,
+                processArgs: "--window=similar_finder_" + Date.now()
+            });
+        } catch (e) {
+            console.warn("window.create failed, fallback to window.open", e);
+            window.open("similar_finder.html", "_blank", "width=1360,height=860");
+        }
+    });
     // 图像分辨率调整：页面内浮窗，载入当前画廊选中的图像
     const imageToolBtn = document.getElementById("btn_open_image_tool");
     if (imageToolBtn) imageToolBtn.addEventListener("click", () => openImageTool(app.gallerySelectedPath || ""));

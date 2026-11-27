@@ -398,6 +398,9 @@ error = "Error"
 no_image = "(image path not recorded)"
 
 [extra_tools]
+similar_finder_title = "Similar Image Finder"
+similar_finder_help = "Scan multiple folders in a standalone window to find duplicate or similar images, then send the redundant copies to the Recycle Bin. Files in protected folders are never auto-selected."
+open_similar_finder = "Similar Image Finder"
 title = "JSON Check Result"
 refresh = "Refresh"
 bbox_studio_title = "BBox Studio"

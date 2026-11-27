@@ -397,6 +397,9 @@ error = "错误"
 no_image = "（未记录图像地址）"
 
 [extra_tools]
+similar_finder_title = "相似图查找"
+similar_finder_help = "在独立窗口中扫描多个目录，找出重复或相似的图像；可一键选中次要副本，删除到系统回收站。受保护目录中的文件不会被自动选中。"
+open_similar_finder = "相似图查找"
 title = "JSON 检查结果"
 refresh = "重新检测"
 bbox_studio_title = "边界框画板"

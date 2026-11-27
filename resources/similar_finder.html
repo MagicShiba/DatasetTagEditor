@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>相似图查找</title>
+    <!-- 内联空图标：避免 WebView 去要 favicon.ico，控制台里那条 404 就是它 -->
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="css/style.css">
+    <link rel="stylesheet" href="css/similar_finder.css">
+</head>
+<body>
+<div class="sf-app">
+    <div class="sf-main">
+        <!-- 左侧：目录配置 + 扫描选项。编辑目录时左栏加宽，浏览结果时收窄 -->
+        <aside class="sf-side">
+            <section class="sf-directory">
+                <div class="sf-block-head">
+                    <span>扫描目录</span>
+                    <span class="sf-block-actions">
+                        <button class="btn compact" id="sf_toggle_edit"
+                                title="展开目录编辑区（显示状态列与排序按钮）">编辑</button>
+                    </span>
+                </div>
+                <div class="sf-table-wrap">
+                    <div class="sf-table-head" aria-hidden="true">
+                        <span></span>
+                        <span class="sf-col-path">搜索路径</span>
+                        <span>状态</span>
+                        <span class="sf-col-opt">已保护</span>
+                        <span class="sf-col-opt">主目录</span>
+                        <span class="sf-col-opt">扫描本级</span>
+                        <span class="sf-col-opt">搜索唯一项目</span>
+                        <span class="sf-col-opt">扫描子目录</span>
+                        <span class="sf-col-opt sf-col-grip" title="按住 ⋮⋮ 拖动可调整目录顺序">⋮⋮</span>
+                        <span class="sf-col-opt"></span>
+                    </div>
+                    <div class="sf-root-table" id="sf_roots"></div>
+                </div>
+                <button class="btn compact sf-add-row" id="sf_add_row"
+                        title="直接新增一行，路径可手填，也可点行首文件夹图标选择">+ 添加目录</button>
+                <div class="sf-hint sf-directory-help">
+                    <span><b>已保护：</b>不会自动选中删除。</span><span><b>主目录：</b>仅查找涉及主目录的重复组。</span>
+                    <span><b>扫描本级：</b>扫描当前目录的文件。</span><span><b>搜索唯一项目：</b>删除该目录的副本，优先在其他目录保留一份。</span>
+                    <span>路径可直接编辑（行首 📁 走系统选择）；按住行首 ⋮⋮ 拖动可调整目录顺序，靠前的目录优先保留。</span>
+                    <span>状态点击切换，自动保存且重启保留；修改目录设置后需重新扫描。</span>
+                </div>
+            </section>
+
+            <div class="sf-side-scroll">
+                <section class="sf-block">
+                    <div class="sf-block-head">
+                        <span>相似度判定</span>
+                        <span class="sf-block-actions">
+                            <button class="btn compact" id="sf_th_reset"
+                                    title="把四项数值恢复成“标准”档">恢复标准</button>
+                        </span>
+                    </div>
+                    <div class="sf-preset-row">
+                        <label class="sf-preset-label" for="sf_mode">预设</label>
+                        <select id="sf_mode" class="sf-select">
+                            <option value="0">完全一致</option>
+                            <option value="1">几乎一致</option>
+                            <option value="2">标准</option>
+                            <option value="3">宽松</option>
+                            <option value="4">构图相似</option>
+                        </select>
+                    </div>
+                    <div class="sf-mode-desc" id="sf_mode_desc"></div>
+
+                    <!-- 四项判定条件：可单独启用/禁用，数值为允许的最大差异 -->
+                    <div class="sf-th-list" id="sf_th_list">
+                        <div class="sf-th-row" data-key="phash">
+                            <label class="sf-th-head">
+                                <input type="checkbox" class="sf-th-on" checked>
+                                <span class="sf-th-name">pHash</span>
+                            </label>
+                            <input type="range" class="sf-th-range" min="0" max="64" step="1" value="8">
+                            <input type="number" class="sf-th-num" min="0" max="64" step="1" value="8">
+                            <span class="sf-th-desc">整体结构：缩略后比灰度走向，抗缩放</span>
+                        </div>
+                        <div class="sf-th-row" data-key="dhash">
+                            <label class="sf-th-head">
+                                <input type="checkbox" class="sf-th-on" checked>
+                                <span class="sf-th-name">dHash</span>
+                            </label>
+                            <input type="range" class="sf-th-range" min="0" max="64" step="1" value="10">
+                            <input type="number" class="sf-th-num" min="0" max="64" step="1" value="10">
+                            <span class="sf-th-desc">明暗梯度：比相邻像素的差值，抗亮度变化</span>
+                        </div>
+                        <div class="sf-th-row" data-key="whash">
+                            <label class="sf-th-head">
+                                <input type="checkbox" class="sf-th-on" checked>
+                                <span class="sf-th-name">wHash</span>
+                            </label>
+                            <input type="range" class="sf-th-range" min="0" max="64" step="1" value="12">
+                            <input type="number" class="sf-th-num" min="0" max="64" step="1" value="12">
+                            <span class="sf-th-desc">低频轮廓：只看大块明暗分布，抗水印/噪点</span>
+                        </div>
+                        <div class="sf-th-row" data-key="color">
+                            <label class="sf-th-head">
+                                <input type="checkbox" class="sf-th-on" checked>
+                                <span class="sf-th-name">颜色</span>
+                            </label>
+                            <input type="range" class="sf-th-range" min="0" max="100" step="1" value="22">
+                            <input type="number" class="sf-th-num sf-th-pct" min="0" max="100" step="1" value="22">
+                            <span class="sf-th-desc">配色差异（%），挡掉色调明显不同的图；灰度图跳过</span>
+                        </div>
+                    </div>
+                    <div class="sf-hint" id="sf_th_tip"></div>
+                    <div class="sf-hint" id="sf_thresholds"></div>
+                </section>
+
+                <section class="sf-block">
+                    <label class="sf-check-row">
+                        <input type="checkbox" id="sf_keep_secondary">
+                        受保护目录已有副本时，仍额外保留一份
+                    </label>
+                    <div class="sf-hint">默认不保留：受保护目录里那张留下，其余全部可删。</div>
+                </section>
+            </div>
+
+            <div class="sf-side-foot">
+                <button class="btn primary sf-scan" id="sf_scan">开始扫描</button>
+                <div class="sf-cache-row">
+                    <button class="btn compact" id="sf_clear_cache"
+                            title="删除哈希索引（index.bin 等），下次扫描会重新解码所有图片">清除缓存</button>
+                    <span class="sf-cache-path" id="sf_cache_path" title="">缓存目录…</span>
+                </div>
+            </div>
+        </aside>
+
+        <!-- 右侧：结果 -->
+        <section class="sf-content">
+            <div class="sf-toolbar">
+                <div class="sf-summary" id="sf_summary">尚未扫描</div>
+                <div class="sf-view-toggle" id="sf_view_toggle" role="group" aria-label="显示方式">
+                    <button class="btn compact active" id="sf_view_grid" data-view="grid"
+                            title="缩略图网格">缩略图</button>
+                    <button class="btn compact" id="sf_view_list" data-view="list"
+                            title="列表：显示文件名、路径、尺寸与大小">列表</button>
+                </div>
+                <div class="sf-toolbar-actions">
+                    <button class="btn compact" id="sf_select_all" disabled>全选重复项</button>
+                    <button class="btn compact" id="sf_clear_sel" disabled>清除选择</button>
+                    <button class="btn danger compact" id="sf_delete" disabled title="删除到系统回收站，可还原">删除选中</button>
+                </div>
+            </div>
+
+            <div class="sf-progress" id="sf_progress" hidden>
+                <div class="sf-progress-bar"><div class="sf-progress-fill" id="sf_progress_fill"></div></div>
+                <div class="sf-progress-text" id="sf_progress_text"></div>
+                <div class="sf-progress-cur" id="sf_progress_cur" hidden></div>
+            </div>
+
+            <div class="sf-groups" id="sf_groups">
+                <div class="sf-empty">正在启动后端…</div>
+            </div>
+            <div class="sf-more" id="sf_more" hidden></div>
+        </section>
+    </div>
+
+    <div class="sf-toast" id="sf_toast"></div>
+</div>
+
+<script src="js/neutralino.js"></script>
+<script type="module" src="js/similar_finder_main.js"></script>
+</body>
+</html>

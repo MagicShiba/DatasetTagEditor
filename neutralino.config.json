@@ -81,7 +81,8 @@
       "resources/data",
       "resources/locales",
       "resources/config.json",
-      "resources/settings.json"
+      "resources/settings.json",
+      "simindex/simindex.exe"
     ]
   }
 }
