@@ -47,7 +47,8 @@ bool decodeIndex(const std::string& bytes, IndexMap& out);
 std::string encodeIndex(const IndexMap& index);
 
 bool loadIndex(const std::wstring& file, IndexMap& out);
-bool saveIndex(const std::wstring& file, const std::vector<ImageRec>& recs);
+// 落盘一整份索引表（不再接收“本次扫描的 recs”：索引可能包含本次没扫到的目录）
+bool saveIndex(const std::wstring& file, const IndexMap& index);
 bool ensureDir(const std::wstring& dir);
 
 // 逐字节比较两个文件内容（仅用于同尺寸候选，量很小）

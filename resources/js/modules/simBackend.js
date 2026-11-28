@@ -7,7 +7,7 @@
 //   3. 命令串保持纯 ASCII，目录通过 spawnProcess 的 cwd 传入 ——
 //      Neutralino 在 Windows 上会先包一层 cmd.exe，中文路径会被 GBK 破坏。
 
-import { pathExists, createDirectory } from "./api.js";
+import { pathExists, createDirectory, moveFile, removeFile } from "./api.js";
 
 const HEARTBEAT_MS = 15000;      // 心跳间隔，需远小于后端 --idle-exit（45 秒）
 const SPAWN_WAIT_MS = 8000;      // 等待后端就绪的上限
@@ -113,7 +113,7 @@ function startHeartbeat() {
     }, HEARTBEAT_MS);
 }
 
-export async function ensureBackend(onStatus = () => {}) {
+export async function ensureBackend() {
     if (closing) throw new Error("相似图窗口正在关闭");
     if (ctx) return ctx;
     if (ensurePromise) return ensurePromise;
@@ -130,7 +130,6 @@ export async function ensureBackend(onStatus = () => {}) {
         const asked = Number(new URLSearchParams(window.location.search).get("parentPid"));
         const parentPid = Number.isSafeInteger(asked) && asked > 0 ? asked : ownPid;
 
-        onStatus("启动后端…");
         pushLog(`启动: ${exe} :${port}`);
         curProcDead = false;
         const proc = await Neutralino.os.spawnProcess(
@@ -221,9 +220,18 @@ export async function persistIndex() {
         if (e.status === 404) return;   // 没有结果就没有索引
         throw e;
     }
+    const dir = getCacheDir();
+    const file = `${dir}/index.bin`;
+    const tmp = `${file}.tmp`;
     try {
-        await createDirectory(getCacheDir());
-        await Neutralino.filesystem.writeBinaryFile(`${getCacheDir()}/index.bin`, data);
+        await createDirectory(dir);
+        // 先写临时文件再替换：写到一半崩溃/断电只会留下 .tmp，
+        // index.bin 仍然是上一次的完整索引，不会因为一次异常就丢掉全部缓存。
+        await Neutralino.filesystem.writeBinaryFile(tmp, data);
+        if (!(await moveFile(tmp, file))) {
+            await removeFile(file);          // 有的实现不覆盖已存在的目标
+            if (!(await moveFile(tmp, file))) throw new Error("临时索引重命名失败");
+        }
         pushLog(`索引缓存已保存（${data.byteLength} 字节）`);
     } catch (e) {
         throw new Error("索引缓存写入失败: " + errText(e));

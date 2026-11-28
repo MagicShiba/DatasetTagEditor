@@ -8,16 +8,7 @@ import { readBinaryFile, showFolderDialog, showMessageBox, revealInExplorer, ope
 
 let saveQueue = Promise.resolve();
 // 目录与阈值配置跟着哈希索引一起放在 cache/simindex 里（清除缓存只删 index.bin，不动它）
-const stateFile = () => {
-    const dir = getCacheDir();
-    return dir ? `${dir}/similar_finder_state.json` : "";
-};
-// 旧版本把配置写在应用根，首次运行时迁移过来并删掉旧文件
-const legacyStateFile = () => {
-    const root = (typeof NL_PATH !== "undefined" && NL_PATH)
-        ? String(NL_PATH).replace(/\\/g, "/").replace(/\/+$/, "") : "";
-    return root ? `${root}/similar_finder_state.json` : "";
-};
+const stateFile = () => `${getCacheDir()}/similar_finder_state.json`;
 
 // 保留盘符根和 UNC 根，避免把 D:\\ 改成依赖工作目录的 D:。
 function normalizeDirectory(value) {
@@ -31,7 +22,6 @@ function isChildDirectory(path, parent) {
 }
 const RENDER_BATCH = 24;        // 每次追加渲染的组数
 const FETCH_PAGE = 400;         // 每次从后端取多少组
-const MAX_GROUPS = 20000;       // 极端情况下的保护上限
 const THUMB_CONCURRENCY = 4;    // 缩略图并发（内存带宽型，太多反而慢）
 const THUMB_CACHE_MAX = 600;    // 缩略图缓存条数
 
@@ -39,7 +29,6 @@ const $ = (id) => document.getElementById(id);
 
 // 四项判定条件：on=是否参与，val=允许的最大差异；预设档位只改 val
 const TH_KEYS = ["phash", "dhash", "whash", "color"];
-const TH_LABEL = { phash: "pHash", dhash: "dHash", whash: "wHash", color: "颜色" };
 const TH_MAX = { phash: 64, dhash: 64, whash: 64, color: 100 };
 // 内置档位的数值（0=完全一致 … 4=构图相似）；颜色 100% 等于不设限
 // 颜色口径：0.15 ≈ 容忍 30° 以内整体偏色，0.22 ≈ 50°，0.40 ≈ 90°
@@ -55,6 +44,7 @@ const state = {
     roots: [],              // [{ path, protected, excludes: [] }]
     mode: 2,                // 最近一次选用的预设档位（手改数值后仅作说明用）
     keepSecondary: false,
+    skipProtectedOnly: false,   // 忽略整组都是受保护图像的组（无可删副本）
     scanning: false,
     deleting: false,
     groups: [],             // 后端返回的全部组
@@ -68,8 +58,7 @@ const state = {
         whash: { on: true, val: 12 },
         color: { on: true, val: 22 },
     },
-    stats: null,
-    thresholds: null,       // 上一次扫描后端实际使用的阈值
+    cached: 0,              // 上次扫描命中的缓存张数（只用于摘要显示）
     view: "grid",           // 结果显示方式：grid 缩略图 / list 列表
 };
 
@@ -113,7 +102,6 @@ function roleText(role) {
 let toastTimer = 0;
 function toast(msg, kind = "info") {
     const box = $("sf_toast");
-    if (!box) return;
     box.textContent = msg;
     box.className = "sf-toast show " + kind;
     clearTimeout(toastTimer);
@@ -129,20 +117,14 @@ function setDirEditing(on) {
     const next = !!on;
     if (next === dirEditing) return;
     dirEditing = next;
-    const app = document.querySelector(".sf-app");
-    if (app) app.classList.toggle("sf-edit-dir", dirEditing);
+    document.querySelector(".sf-app").classList.toggle("sf-edit-dir", dirEditing);
     const btn = $("sf_toggle_edit");
-    if (btn) {
-        btn.textContent = dirEditing ? "完成" : "编辑";
-        btn.title = dirEditing
-            ? "收起目录编辑区，把横向空间让给结果"
-            : "展开目录编辑区（显示状态列与排序按钮）";
-    }
+    btn.textContent = dirEditing ? "完成" : "编辑";
+    btn.title = dirEditing
+        ? "收起目录编辑区，把横向空间让给结果"
+        : "展开目录编辑区（显示状态列与排序按钮）";
     // 从窄变宽后把表格滚回左边缘，否则会停在半截的横向滚动位置
-    if (dirEditing) {
-        const wrap = document.querySelector(".sf-table-wrap");
-        if (wrap) wrap.scrollLeft = 0;
-    }
+    if (dirEditing) document.querySelector(".sf-table-wrap").scrollLeft = 0;
 }
 
 function applySavedState(o) {
@@ -155,6 +137,7 @@ function applySavedState(o) {
     }));
     if (typeof o.mode === "number") state.mode = o.mode;
     state.keepSecondary = !!o.keepSecondary;
+    state.skipProtectedOnly = !!o.skipProtectedOnly;
     if (o.view === "list" || o.view === "grid") state.view = o.view;
     if (o.th && typeof o.th === "object") {
         for (const k of TH_KEYS) {
@@ -171,30 +154,18 @@ function applySavedState(o) {
 async function loadState() {
     try {
         applySavedState(JSON.parse(await Neutralino.filesystem.readFile(stateFile())));
-        return;
-    } catch (e) { /* 缓存目录里还没有配置 */ }
-    // 兼容旧版本：应用根的配置读到后写到新位置，再删掉旧文件
-    try {
-        const old = legacyStateFile();
-        if (!old) return;
-        const text = await Neutralino.filesystem.readFile(old);
-        applySavedState(JSON.parse(text));
-        await saveState();
-        try { await Neutralino.filesystem.remove(old); } catch (e) { /* 删不掉就先留着 */ }
-    } catch (e) { /* 首次运行，两个位置都没有 */ }
+    } catch (e) { /* 首次运行：还没有配置文件，用默认值 */ }
 }
 
 // 串行落盘，防止快速连续点击让旧快照覆盖新设置
 function saveState() {
     const snapshot = JSON.stringify({
         roots: state.roots, mode: state.mode, keepSecondary: state.keepSecondary,
+        skipProtectedOnly: state.skipProtectedOnly,
         view: state.view, th: state.th,
     });
     saveQueue = saveQueue.then(async () => {
-        try {
-            await createDirectory(getCacheDir());   // 首次运行缓存目录可能还不存在
-            await Neutralino.filesystem.writeFile(stateFile(), snapshot);
-        }
+        try { await Neutralino.filesystem.writeFile(stateFile(), snapshot); }
         catch (e) { toast("目录配置保存失败：" + ((e && e.message) || e), "warn"); }
     });
     return saveQueue;
@@ -251,11 +222,10 @@ function renderRoots() {
         toggle("搜索唯一项目", r.uniqueOnly, "仅保留该目录中没有相似副本的项目", () => { r.uniqueOnly = !r.uniqueOnly; });
         toggle("扫描子目录", r.scanChildren !== false, "切换是否递归扫描子目录", () => { r.scanChildren = r.scanChildren === false; });
 
-        const ops = el("div", "sf-root-ops");
-        const rm = el("button", "btn compact sf-icon-btn", "✕");
+        const rm = el("button", "btn compact sf-icon-btn sf-col-opt", "✕");
         rm.title = "移除该目录"; rm.setAttribute("aria-label", "移除该目录");
         rm.addEventListener("click", () => { state.roots.splice(i, 1); renderRoots(); saveState(); });
-        ops.appendChild(rm); row.appendChild(ops);
+        row.appendChild(rm);
 
         // 末列：⋮⋮ 拖动把手（只在目录展开时显示，位置在 ✕ 左侧）
         const grip = el("span", "sf-drag-handle", "⋮⋮");
@@ -300,6 +270,7 @@ function renderRoots() {
 // ---------------------------------------------------------------- 拖动排序
 
 let dragFrom = -1;              // 正在拖的目录下标
+let dragArmed = -1;             // 已按住把手、允许起拖的行下标
 let dropAt = null;              // { index, after } 落点
 
 function clearDropMarks() {
@@ -309,23 +280,36 @@ function clearDropMarks() {
     });
 }
 
-// 每行挂上拖动：⋮⋮ 把手或行内空白都能起拖（输入框里拖是选文字，不触发排序）
+// 撤销“可拖”状态：行默认不可拖，避免整行抢走鼠标拖动，导致输入框里选不了文字
+function releaseDragArm() {
+    dragArmed = -1;
+    document.querySelectorAll(".sf-root-row").forEach((r) => { r.draggable = false; });
+}
+
+// 每行挂上拖动：只有按住 ⋮⋮ 时该行才临时变成可拖，其余位置（路径输入框等）正常选文字
 function bindRowDrag(row, i) {
     row.dataset.index = String(i);
-    row.draggable = true;
+    row.draggable = false;
+    // 按下把手 = 允许本行起拖（mousedown 之后浏览器才判定拖拽，此处设置来得及）
+    row.querySelector(".sf-drag-handle").addEventListener("pointerdown", () => {
+        releaseDragArm();
+        dragArmed = i;
+        row.draggable = true;
+    });
+
     row.addEventListener("dragstart", (e) => {
-        if (e.target && e.target.tagName === "INPUT") { e.preventDefault(); return; }
+        // 没按把手就冒出来的拖拽一律拦掉（例如拖选文字、拖图片）
+        if (dragArmed !== i) { e.preventDefault(); return; }
         dragFrom = i;
         row.classList.add("sf-dragging");
-        if (e.dataTransfer) {
-            e.dataTransfer.effectAllowed = "move";
-            e.dataTransfer.setData("text/plain", String(i));   // Firefox 必须有数据才会派发 drop
-        }
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", String(i));   // Firefox 必须有数据才会派发 drop
     });
     row.addEventListener("dragend", () => {
         dragFrom = -1;
         clearDropMarks();
         row.classList.remove("sf-dragging");
+        releaseDragArm();
     });
 }
 
@@ -336,7 +320,7 @@ function bindTableDrop() {
     table.addEventListener("dragover", (e) => {
         if (dragFrom < 0) return;
         e.preventDefault();
-        if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+        e.dataTransfer.dropEffect = "move";
         const target = e.target.closest(".sf-root-row");
         if (!target) return;
         const rect = target.getBoundingClientRect();
@@ -359,6 +343,11 @@ function bindTableDrop() {
     table.addEventListener("dragleave", (e) => {
         if (!table.contains(e.relatedTarget)) clearDropMarks();
     });
+
+    // 按住把手但没真正拖动就松手（或指针被取消）：立刻恢复“不可拖”，
+    // 否则这一行会一直保持可拖，紧接着在输入框里选文字又会被当成拖拽
+    document.addEventListener("pointerup", () => { if (dragFrom < 0) releaseDragArm(); });
+    document.addEventListener("pointercancel", () => { if (dragFrom < 0) releaseDragArm(); });
 }
 
 // 把 from 位置的目录插到 to 位置（to 为移除自身后的下标）
@@ -473,54 +462,29 @@ function isLooseThresholds() {
 // 把 state 里的阈值写回四个控件
 function syncThUI() {
     document.querySelectorAll(".sf-th-row").forEach((row) => {
-        const k = row.dataset.key;
-        const cfg = state.th[k];
+        const cfg = state.th[row.dataset.key];
         if (!cfg) return;
+        const range = row.querySelector(".sf-th-range");
+        const num = row.querySelector(".sf-th-num");
         row.querySelector(".sf-th-on").checked = cfg.on;
-        row.querySelector(".sf-th-range").value = String(cfg.val);
-        row.querySelector(".sf-th-num").value = String(cfg.val);
+        range.value = String(cfg.val);
+        num.value = String(cfg.val);
+        // 关掉的项把滑块和数字框一起禁用，避免误以为还在生效
+        range.disabled = num.disabled = !cfg.on;
         row.classList.toggle("sf-th-off", !cfg.on);
-        // 关掉的项，滑块和数字框变灰，避免误以为还在生效
-        row.querySelector(".sf-th-range").disabled = !cfg.on;
-        row.querySelector(".sf-th-num").disabled = !cfg.on;
     });
 }
 
-// 一行当前的生效阈值摘要
-function updateThTip() {
-    const tip = $("sf_th_tip");
-    if (!tip) return;
-    const parts = TH_KEYS.map((k) => (state.th[k].on
-        ? `${TH_LABEL[k]} ≤ ${state.th[k].val}${k === "color" ? "%" : ""}`
-        : `${TH_LABEL[k]} 已关闭`));
-    tip.textContent = "当前：" + parts.join(" · ");
-}
-
+// 把 state.th 写回控件，并刷新档位说明（数值手改过就显示“自定义”）
 function updateModeUI() {
     syncThUI();
-    updateThTip();
 
     const desc = $("sf_mode_desc");
     if (presetMatches(state.mode)) {
         desc.textContent = MODE_DESC[state.mode] || "";
     } else {
-        const sel = $("sf_mode");
-        const name = (sel && sel.selectedOptions[0] && sel.selectedOptions[0].textContent) || "";
-        desc.textContent = `自定义数值${name ? `（在“${name}”档基础上修改）` : ""}；按下“恢复标准”可回到默认值。`;
-    }
-
-    // 上一次扫描后端实际使用的阈值
-    const t = state.thresholds;
-    const box = $("sf_thresholds");
-    if (!box) return;
-    if (t) {
-        const fmt = (k) => {
-            const v = Number(t[k]);
-            return v < 0 ? `${TH_LABEL[k]} 关` : `${TH_LABEL[k]} ${v}${k === "color" ? "%" : ""}`;
-        };
-        box.textContent = "上次扫描：" + TH_KEYS.map(fmt).join(" · ");
-    } else {
-        box.textContent = "";
+        const name = $("sf_mode").selectedOptions[0].textContent;
+        desc.textContent = `自定义数值（在“${name}”档基础上修改）；按下“恢复标准”可回到默认值。`;
     }
 }
 
@@ -529,16 +493,15 @@ function setScanning(on) {
     // 扫描任务使用提交时的目录规则，期间锁定配置，防止显示状态与结果保护状态不一致。
     const lockSel = ".sf-directory input, .sf-directory button, .sf-th-list input,"
         + " #sf_mode, #sf_th_reset, #sf_keep_secondary";
-    document.querySelectorAll(lockSel).forEach((control) => {
-        if (on) { control.dataset.wasDisabled = String(control.disabled); control.disabled = true; }
-        else { control.disabled = control.dataset.wasDisabled === "true"; delete control.dataset.wasDisabled; }
-    });
+    document.querySelectorAll(lockSel).forEach((control) => { control.disabled = on; });
+
     const btn = $("sf_scan");
     btn.textContent = on ? "取消扫描" : "开始扫描";
     btn.classList.toggle("danger", on);
     btn.classList.toggle("primary", !on);
-    const cc = $("sf_clear_cache");
-    if (cc) cc.disabled = on;      // 扫描中不允许清缓存（后端也会拒绝）
+    $("sf_clear_cache").disabled = on;   // 扫描中不允许清缓存（后端也会拒绝）
+
+    refreshSummary();              // 扫描中禁用“全选/自动选择/删除”，顺手刷新按钮状态
 }
 
 async function startScan() {
@@ -566,8 +529,9 @@ async function startScan() {
     state.selected.clear();
     state.deleted.clear();
     state.rendered = 0;
-    state.stats = null;
+    state.cached = 0;
     $("sf_groups").textContent = "";
+    $("sf_more").hidden = true;
 
     const excludes = [];
     state.roots.forEach((r) => {
@@ -613,11 +577,9 @@ function showProgress(visible, pct = 0, text = "", cur = "") {
     $("sf_progress_fill").style.width = Math.max(0, Math.min(100, pct * 100)).toFixed(1) + "%";
     $("sf_progress_text").textContent = text;
     const curEl = $("sf_progress_cur");
-    if (curEl) {
-        curEl.hidden = !cur;
-        curEl.textContent = cur;
-        curEl.title = cur;
-    }
+    curEl.hidden = !cur;
+    curEl.textContent = cur;
+    curEl.title = cur;
 }
 
 let lastSample = { t: 0, done: 0 };
@@ -688,7 +650,6 @@ async function pollJob() {
     }
     try { await persistIndex(); }
     catch (e) { toast(String((e && e.message) || e), "warn"); }
-    renderCachePath(getCacheDir());
     setScanning(false);
     if (job.state === "cancelled") {
         showProgress(false);
@@ -698,9 +659,7 @@ async function pollJob() {
     }
 
     showProgress(true, 1, "读取结果…");
-    state.stats = job.stats || null;
-    state.thresholds = (job.stats && job.stats.thresholds) || null;
-    updateModeUI();
+    state.cached = job.cached || 0;
     await fetchAllGroups();
     showProgress(false);
 
@@ -720,20 +679,18 @@ async function pollJob() {
 }
 
 async function fetchAllGroups() {
-    let offset = 0;
-    let total = 0;
-    do {
+    for (let offset = 0; ;) {
         const page = await api(`/result?offset=${offset}&limit=${FETCH_PAGE}`);
-        total = page.total || 0;
         if (!page.groups || !page.groups.length) break;
         for (const g of page.groups) {
             state.groups.push(g);
             for (const it of g.items) state.itemById.set(it.id, it);
         }
         offset += page.groups.length;
+        if (offset >= (page.total || 0)) break;
         // 大结果集时让出一次，避免长任务卡住界面
-        if (offset < total && state.groups.length < MAX_GROUPS) await new Promise((r) => setTimeout(r, 0));
-    } while (offset < total && state.groups.length < MAX_GROUPS);
+        await new Promise((r) => setTimeout(r, 0));
+    }
 }
 
 function renderEmpty(text) {
@@ -760,6 +717,11 @@ function canAutoDelete(it) {
     return it.role === "dup";
 }
 
+// 整组都是受保护图像：没有可删副本，勾了“忽略”就不列出
+function isSkippedGroup(items) {
+    return state.skipProtectedOnly && items.every((it) => it.role === "protected");
+}
+
 function renderGroups(reset) {
     const box = $("sf_groups");
     if (reset) {
@@ -772,32 +734,43 @@ function renderGroups(reset) {
         });
     }
     let appended = 0;
+    // 被过滤掉的组不占渲染批次，否则一整批都是纯保护组时结果区会空白且无法滚动
     while (state.rendered < state.groups.length && appended < RENDER_BATCH) {
         const g = state.groups[state.rendered];
         state.rendered++;
         const card = buildGroupCard(g);
-        if (!card) continue;      // 已删光的组不显示
+        if (!card) continue;      // 已删光 / 被过滤的组不显示
         box.appendChild(card);
         appended++;
     }
     updateMoreTip();
+
+    // 全部处理完却一张卡片都没有（都被过滤或已删光）时补一句说明，避免只看到空白
+    if (state.rendered >= state.groups.length && !box.childElementCount) {
+        renderEmpty(state.skipProtectedOnly
+            ? "当前设置下没有可显示的组：整组都是受保护图像的分组已被忽略。"
+            : "没有可显示的组");
+    }
 }
 
 function updateMoreTip() {
     const tip = $("sf_more");
     const left = state.groups.length - state.rendered;
-    if (left <= 0) {
-        tip.hidden = state.groups.length === 0;
-        tip.textContent = state.groups.length ? `已显示全部 ${state.groups.length} 组` : "";
-    } else {
+    if (left > 0) {
         tip.hidden = false;
         tip.textContent = `继续向下滚动加载更多（还有 ${left} 组）`;
+        return;
     }
+    // 没有可显示的组时，结果区已有空白说明，底部提示不再重复
+    const empty = !$("sf_groups").childElementCount;
+    tip.hidden = empty;
+    tip.textContent = empty ? "" : `已显示全部 ${state.groups.length} 组`;
 }
 
 function buildGroupCard(g) {
     const items = visibleItems(g);
     if (items.length < 2) return null;
+    if (isSkippedGroup(items)) return null;
 
     const card = el("div", "sf-group");
     const head = el("div", "sf-group-head");
@@ -866,10 +839,10 @@ function buildItem(it) {
     box.appendChild(el("div", "sf-item-meta", `${it.w}×${it.h} · ${fmtBytes(it.size)}`));
 
     // 整块可点：切换选中；复选框自身的点击交给原生处理
-    box.addEventListener("click", async (e) => {
-        if (e.target === cb) return;
+    box.addEventListener("click", (e) => {
+        if (e.target === cb) return;   // 复选框自己走 change
         if (e.detail > 1) return;      // 双击的第二下不重复切换
-        await setSelected(it, !state.selected.has(it.id));
+        setSelected(it, !state.selected.has(it.id));
     });
     // 双击用系统默认程序（看图工具）打开原图
     box.addEventListener("dblclick", (e) => {
@@ -882,7 +855,7 @@ function buildItem(it) {
         revealInExplorer(it.path);
     });
 
-    requestAnimationFrame(() => observer && observer.observe(img));
+    requestAnimationFrame(() => observer.observe(img));
     return box;
 }
 
@@ -933,10 +906,10 @@ async function loadThumb(img) {
         const url = URL.createObjectURL(new Blob([buf]));
         thumbCache.set(p, url);
         if (thumbCache.size > THUMB_CACHE_MAX) {
-            const firstKey = thumbCache.keys().next().value;
-            const firstUrl = thumbCache.get(firstKey);
-            thumbCache.delete(firstKey);
-            if (firstUrl) URL.revokeObjectURL(firstUrl);
+            // 超量就丢最早的一张（Map 保持插入顺序）
+            const [oldKey, oldUrl] = thumbCache.entries().next().value;
+            thumbCache.delete(oldKey);
+            URL.revokeObjectURL(oldUrl);
         }
         img.src = url;
     } catch (e) {
@@ -965,6 +938,7 @@ function refreshSummary() {
     for (const g of state.groups) {
         const items = visibleItems(g);
         if (items.length < 2) continue;
+        if (isSkippedGroup(items)) continue;   // 与结果区保持一致
         groupCount++;
         for (const it of items) {
             if (canAutoDelete(it)) { delCount++; bytes += it.size || 0; }
@@ -978,26 +952,24 @@ function refreshSummary() {
         if (it) { selCount++; selBytes += it.size || 0; }
     }
 
-    const summary = $("sf_summary");
-    if (!state.groups.length) {
-        summary.textContent = "尚未扫描";
-    } else {
-        // 缓存命中数放在这里，方便确认"第二次扫描确实走了缓存"
-        const cached = (state.stats && state.stats.cached) || 0;
-        summary.textContent = `${groupCount} 组 · 可清理 ${delCount} 个 · 可释放 ${fmtBytes(bytes)}`
-            + (cached ? ` ｜ 缓存命中 ${cached}` : "")
-            + (selCount ? ` ｜ 已选 ${selCount} 个（${fmtBytes(selBytes)}）` : "");
-    }
+    // 缓存命中数放在摘要里，方便确认"第二次扫描确实走了缓存"
+    $("sf_summary").textContent = state.groups.length
+        ? `${groupCount} 组 · 可清理 ${delCount} 个 · 可释放 ${fmtBytes(bytes)}`
+            + (state.cached ? ` ｜ 缓存命中 ${state.cached}` : "")
+            + (selCount ? ` ｜ 已选 ${selCount} 个（${fmtBytes(selBytes)}）` : "")
+        : "尚未扫描";
 
     const hasSel = selCount > 0;
-    $("sf_delete").disabled = !hasSel || state.scanning || state.deleting;
-    $("sf_delete").textContent = hasSel ? `删除选中 ${selCount} 个（${fmtBytes(selBytes)}）` : "删除选中";
+    const del = $("sf_delete");
+    del.disabled = !hasSel || state.scanning || state.deleting;
+    del.textContent = hasSel ? `删除选中 ${selCount} 个（${fmtBytes(selBytes)}）` : "删除选中";
     $("sf_clear_sel").disabled = !hasSel;
     $("sf_select_all").disabled = state.scanning || !state.groups.length;
+    $("sf_auto_pick").disabled = state.scanning || !state.groups.length;
 }
 
 // 保护状态是硬约束；要删除必须先取消目录保护并重新扫描。
-async function setSelected(it, on) {
+function setSelected(it, on) {
     if (on && it.role === "protected") {
         toast("受保护目录中的文件不能删除；请先取消目录保护并重新扫描", "warn");
         return false;
@@ -1016,13 +988,11 @@ async function setSelected(it, on) {
 }
 
 // 复选框自身的变化（点小方框时走这里）
-async function onCheckChange(e) {
+function onCheckChange(e) {
     const cb = e.target.closest("input.sf-check");
     if (!cb) return;
     const it = state.itemById.get(Number(cb.dataset.id));
-    if (!it) return;
-    const ok = await setSelected(it, cb.checked);
-    if (!ok) cb.checked = false;
+    if (it && !setSelected(it, cb.checked)) cb.checked = false;
 }
 
 // 勾选所有可自动删除的次要副本（只同步已渲染的复选框，避免遍历大量 DOM）
@@ -1038,6 +1008,57 @@ function selectDuplicates() {
     }
     if (n > 0) syncSelectionUI();
     return n;
+}
+
+// 自动选择策略：每组只留一张“代表”，其余可删项勾选（dir=1 取最大，-1 取最小）
+const AUTO_KEEP_RULE = {
+    newest: { key: "mtime", dir: 1 },      // mtime 是后端给的 FILETIME，越大越新
+    oldest: { key: "mtime", dir: -1 },
+    largest: { key: "size", dir: 1 },
+    smallest: { key: "size", dir: -1 },
+};
+
+// 按策略在组内挑出要保留的那张；数值相同时优先保留后端默认的保留项
+function pickKeepItem(items, rule) {
+    let best = items[0];
+    for (const it of items) {
+        const a = Number(it[rule.key]) || 0;
+        const b = Number(best[rule.key]) || 0;
+        if (a === b) {
+            if (it.role === "keep" && best.role !== "keep") best = it;
+            continue;
+        }
+        if ((a - b) * rule.dir > 0) best = it;
+    }
+    return best;
+}
+
+// 按策略选择：每组留一张，其余勾选。之前“全选重复项”勾上的保留项会被取消，
+// 否则保留的那张也会一起被删。返回 { added, removed } 供提示用。
+function autoSelectByStrategy(strategy) {
+    const rule = AUTO_KEEP_RULE[strategy];
+    if (!rule) return { added: 0, removed: 0 };
+
+    let added = 0;
+    let removed = 0;
+    for (const g of state.groups) {
+        const items = visibleItems(g);
+        if (items.length < 2 || isSkippedGroup(items)) continue;
+        const dup = items.filter(canAutoDelete);
+        if (!dup.length) continue;
+
+        // 组内有受保护文件时它本身就是保留项，不必再按策略挑（其余 dup 都该删）
+        const keep = items.some((it) => it.role === "protected") ? null : pickKeepItem(items, rule);
+        for (const it of dup) {
+            if (it === keep) {
+                if (state.selected.delete(it.id)) removed++;
+                continue;
+            }
+            if (!state.selected.has(it.id)) { state.selected.add(it.id); added++; }
+        }
+    }
+    if (added || removed) syncSelectionUI();
+    return { added, removed };
 }
 
 // ---------------------------------------------------------------- 删除
@@ -1058,8 +1079,7 @@ async function deleteSelected() {
     if (ans !== "YES") return;
 
     state.deleting = true;
-    $("sf_scan").disabled = true;
-    $("sf_delete").disabled = true;
+    $("sf_scan").disabled = true;      // 删除期间不允许再起扫描任务
     try {
         const res = await trashSelectedFiles(ids);
 
@@ -1102,9 +1122,9 @@ async function deleteSelected() {
 // 缓存目录显示在左栏底部：路径本身可点，直接在资源管理器里打开
 function renderCachePath(p) {
     const box = $("sf_cache_path");
-    box.textContent = p || "缓存目录未知";
-    box.dataset.path = p || "";
-    box.title = p ? p + "\n点击在资源管理器中打开" : "";
+    box.textContent = p;
+    box.dataset.path = p;
+    box.title = p + "\n点击在资源管理器中打开";
 }
 
 async function clearCache() {
@@ -1157,21 +1177,15 @@ function bindUI() {
     $("sf_toggle_edit").addEventListener("click", () => setDirEditing(!dirEditing));
 
     // 点到目录区（输入框/状态按钮获得焦点）就展开编辑态；点右侧结果区自动收起
-    const dirBox = document.querySelector(".sf-directory");
-    if (dirBox) dirBox.addEventListener("focusin", (e) => {
+    document.querySelector(".sf-directory").addEventListener("focusin", (e) => {
         // “编辑/完成”按钮自身要能切换状态，不能被这里的自动展开顶掉
-        if (e.target && e.target.id === "sf_toggle_edit") return;
-        setDirEditing(true);
+        if (e.target.id !== "sf_toggle_edit") setDirEditing(true);
     });
-    const contentBox = document.querySelector(".sf-content");
-    if (contentBox) contentBox.addEventListener("pointerdown", () => setDirEditing(false));
+    document.querySelector(".sf-content").addEventListener("pointerdown", () => setDirEditing(false));
 
     $("sf_scan").addEventListener("click", startScan);
     $("sf_clear_cache").addEventListener("click", clearCache);
-    $("sf_cache_path").addEventListener("click", () => {
-        const p = $("sf_cache_path").dataset.path;
-        if (p) revealInExplorer(p);
-    });
+    $("sf_cache_path").addEventListener("click", () => revealInExplorer($("sf_cache_path").dataset.path));
 
     $("sf_mode").value = String(state.mode);
     // 换预设只填数值，勾选状态由用户自己决定
@@ -1202,7 +1216,6 @@ function bindUI() {
         range.addEventListener("input", () => {
             state.th[k].val = clampTh(k, range.value);
             num.value = String(state.th[k].val);
-            updateThTip();
         });
         range.addEventListener("change", saveState);   // 拖完再落盘，避免频繁写文件
         num.addEventListener("change", () => {
@@ -1219,6 +1232,16 @@ function bindUI() {
         saveState();
     });
 
+    // 忽略整组都是保护图像的组：只是不显示，重新扫描也不会带上这个开关
+    const skip = $("sf_skip_protected_only");
+    skip.checked = state.skipProtectedOnly;
+    skip.addEventListener("change", () => {
+        state.skipProtectedOnly = skip.checked;
+        saveState();
+        if (state.groups.length) renderGroups(true);   // 只重画结果区，不动扫描数据
+        refreshSummary();
+    });
+
     syncViewUI();
     $("sf_view_toggle").addEventListener("click", (e) => {
         const btn = e.target.closest("button[data-view]");
@@ -1229,6 +1252,23 @@ function bindUI() {
     $("sf_select_all").addEventListener("click", () => {
         const n = selectDuplicates();
         toast(n ? `已选中 ${n} 个重复文件` : "没有可自动选中的文件", "info");
+    });
+    // 自动选择：选完立刻复位成占位项，下次还能再选同一个策略重算
+    const autoPick = $("sf_auto_pick");
+    autoPick.addEventListener("change", () => {
+        const strategy = autoPick.value;
+        const label = autoPick.selectedOptions[0].textContent;   // 复位前先取提示文案
+        autoPick.value = "";
+        if (!strategy) return;
+        const { added, removed } = autoSelectByStrategy(strategy);
+        if (!added && !removed) {
+            toast(`没有可勾选的项（${label}）`, "info");
+            return;
+        }
+        const parts = [];
+        if (added) parts.push(`勾选 ${added} 个`);
+        if (removed) parts.push(`取消 ${removed} 个保留项`);
+        toast(`已按“${label}”${parts.join("，")}，确认无误后再删除`, "info");
     });
     $("sf_clear_sel").addEventListener("click", () => {
         state.selected.clear();
@@ -1245,20 +1285,17 @@ function bindUI() {
 }
 
 export async function initSimilarFinder() {
-    // 顶栏已移除：启动阶段的状态不单独展示，失败时把诊断信息写进结果区
-    const setStatus = () => {};
-
+    // 配置与索引都放在缓存目录，先建好；不可写时不影响浏览，保存时才提示
+    try { await createDirectory(getCacheDir()); } catch (e) { /* 留给保存时提示 */ }
     await loadState();
     renderRoots();
     updateModeUI();
     bindUI();
+    renderCachePath(getCacheDir());
 
     try {
-        await ensureBackend(setStatus);
-        setStatus("后端就绪");
-        renderCachePath(getCacheDir());
+        await ensureBackend();
     } catch (e) {
-        setStatus("后端启动失败");
         // 把后端自己的 stderr 贴出来：这类问题（路径不可写、被杀软拦、端口被占）
         // 在控制台里翻起来太麻烦，直接显示在窗口里更省事
         const tail = getBackendLogs().slice(-6).join("\n");

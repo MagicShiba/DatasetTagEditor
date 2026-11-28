@@ -21,6 +21,8 @@ enum ImageFlags : uint8_t {
     F_FAILED    = 2,   // 解码失败
     F_CACHED    = 4,   // 哈希来自缓存
     F_DELETED   = 8,   // 本次会话中已删除（仅服务端使用，不落索引）
+    F_HASHED    = 16,  // 本次扫描刚算出的哈希（与 F_CACHED 合起来表示“哈希有效”）
+    F_SEEN      = 32,  // 合并索引时标记“本次扫描产出过”，仅内存用，不落盘
 };
 
 struct ImageRec {

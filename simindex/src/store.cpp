@@ -219,9 +219,8 @@ bool loadIndex(const std::wstring& file, IndexMap& out) {
     return readOk && decodeIndex(bytes, out);
 }
 
-bool saveIndex(const std::wstring& file, const std::vector<ImageRec>& recs) {
-    std::string bytes = indexHeader(recs.size());
-    for (const auto& r : recs) putRec(bytes, r);
+bool saveIndex(const std::wstring& file, const IndexMap& index) {
+    const std::string bytes = encodeIndex(index);
 
     const std::wstring tmp = file + L".tmp";
     FILE* f = _wfopen(longPath(tmp).c_str(), L"wb");

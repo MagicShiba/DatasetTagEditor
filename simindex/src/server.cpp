@@ -72,10 +72,8 @@ struct Job {
     int state = 0;              // 0=空闲 1=运行 2=完成 3=失败 4=取消
     std::string phase = "idle";
     size_t done = 0, total = 0;
-    size_t cached = 0;
     std::wstring cur;           // 正在处理的文件（让界面能显示"在动"）
     uint32_t curMs = 0;
-    int threads = 0;
     uint64_t tStart = 0, tEnd = 0;
     std::string error;
 
@@ -266,47 +264,13 @@ bool readRequest(SOCKET s, HttpReq& req) {
 
 // ---------------------------------------------------------------- JSON 输出
 
-std::string statsJson(const ScanStats& st) {
-    std::string js = "{";
-    js += "\"images\":" + std::to_string(st.images);
-    js += ",\"cached\":" + std::to_string(st.cached);
-    js += ",\"hashed\":" + std::to_string(st.hashed);
-    js += ",\"failed\":" + std::to_string(st.failed);
-    js += ",\"groups\":" + std::to_string(st.groups);
-    js += ",\"deleteCandidates\":" + std::to_string(st.deleteCandidates);
-    js += ",\"reclaimBytes\":" + std::to_string(st.reclaimBytes);
-    js += ",\"skippedDirs\":" + std::to_string(st.skippedDirs);
-    js += ",\"walkMs\":" + std::to_string(st.walkMs);
-    js += ",\"hashMs\":" + std::to_string(st.hashMs);
-    js += ",\"clusterMs\":" + std::to_string(st.clusterMs);
-    js += ",\"mode\":" + std::to_string(st.mode);
-    js += ",\"modeName\":\"" + jsonEscape(st.modeName) + "\"";
-    js += ",\"thresholds\":{\"phash\":" + std::to_string(st.ph) +
-          ",\"dhash\":" + std::to_string(st.dh) +
-          ",\"whash\":" + std::to_string(st.wh) +
-          ",\"color\":" + std::to_string(st.colorPct) + "}";
-    js += "}";
-    return js;
-}
-
-// 组内还有多少成员 / 还能删几张（跳过已删除成员后重新统计）
-struct GroupView {
-    size_t count = 0;
-    size_t deletable = 0;
-    uint64_t reclaim = 0;
-};
-
-GroupView viewOf(const ScanOutcome& out, const GroupOut& grp) {
-    GroupView v;
+// 组内还有多少成员（跳过已删除的；删除后不足 2 个成员的组就没有意义了）
+size_t liveCount(const ScanOutcome& out, const GroupOut& grp) {
+    size_t n = 0;
     for (int m : grp.order) {
-        const ImageRec& r = out.recs[m];
-        if (r.flags & F_DELETED) continue;
-        v.count++;
-        if (m == grp.keep || (r.flags & F_PROTECTED)) continue;
-        v.deletable++;
-        v.reclaim += r.size;
+        if (!(out.recs[m].flags & F_DELETED)) n++;
     }
-    return v;
+    return n;
 }
 
 // ---------------------------------------------------------------- 任务执行
@@ -323,9 +287,7 @@ void finishJob(Job& job, const std::string& err, bool cancelled) {
     }
     job.cur.clear();
     job.curMs = 0;
-    job.threads = job.out.st.threads;
     if (!cancelled && err.empty()) {
-        job.cached = job.out.st.cached;
         job.done = job.out.st.hashed;
         job.total = job.out.st.hashed;
     }
@@ -346,10 +308,9 @@ bool startJob(const ScanOptions& opt, std::string& err) {
         job.opt = opt;
         job.state = 1;
         job.phase = "walk";
-        job.done = job.total = job.cached = 0;
+        job.done = job.total = 0;
         job.cur.clear();
         job.curMs = 0;
-        job.threads = opt.threads > 0 ? opt.threads : 0;
         job.error.clear();
         job.tStart = nowTick();
         job.tEnd = 0;
@@ -426,11 +387,8 @@ void handleJobStatus(SOCKET s) {
                     ",\"cached\":" + std::to_string(job.out.st.cached) +
                     ",\"cur\":\"" + jsonEscape(toUtf8(job.cur)) + "\"" +
                     ",\"curMs\":" + std::to_string(job.curMs) +
-                    ",\"threads\":" + std::to_string(job.threads) +
                     ",\"elapsedMs\":" + std::to_string(el) +
-                    ",\"error\":\"" + jsonEscape(job.error) + "\"";
-    if (job.state == 2 || job.state == 4) b += ",\"stats\":" + statsJson(job.out.st);
-    b += "}";
+                    ",\"error\":\"" + jsonEscape(job.error) + "\"}";
     sendResponse(s, 200, "OK", b);
 }
 
@@ -541,7 +499,7 @@ void handleResult(SOCKET s, const HttpReq& req) {
     std::vector<size_t> vis;
     vis.reserve(og.size());
     for (size_t i = 0; i < og.size(); i++) {
-        if (viewOf(job.out, og[i]).count >= 2) vis.push_back(i);
+        if (liveCount(job.out, og[i]) >= 2) vis.push_back(i);
     }
     const size_t total = vis.size();
     const size_t begin = (size_t)offset < total ? (size_t)offset : total;
@@ -551,22 +509,13 @@ void handleResult(SOCKET s, const HttpReq& req) {
     std::string b = "{\"total\":" + std::to_string(total) +
                     ",\"offset\":" + std::to_string(begin) +
                     ",\"limit\":" + std::to_string(limit) +
-                    ",\"mode\":" + std::to_string(job.out.st.mode) +
-                    ",\"modeName\":\"" + jsonEscape(job.out.st.modeName) + "\"" +
-                    ",\"stats\":" + statsJson(job.out.st) +
                     ",\"groups\":[";
 
     for (size_t k = begin; k < end; k++) {
-        const size_t gi = vis[k];
-        const GroupOut& grp = og[gi];
-        const GroupView gv = viewOf(job.out, grp);
+        const GroupOut& grp = og[vis[k]];
         if (k != begin) b += ",";
-        b += "\n{\"index\":" + std::to_string(gi) +
-             ",\"exact\":" + (grp.exact ? "true" : "false") +
+        b += std::string("\n{\"exact\":") + (grp.exact ? "true" : "false") +
              ",\"maxDist\":" + std::to_string(grp.maxDist) +
-             ",\"count\":" + std::to_string(gv.count) +
-             ",\"deletable\":" + std::to_string(gv.deletable) +
-             ",\"reclaimBytes\":" + std::to_string(gv.reclaim) +
              ",\"items\":[";
         bool first = true;
         for (int m : grp.order) {
@@ -794,15 +743,6 @@ void handleDeleteCommit(SOCKET s, const HttpReq& req) {
         }
         audit += std::string(stamp) + "," + (c.ok ? "deleted" : "failed") + "," +
                  std::to_string(c.size) + "," + group + ",\"" + quoted + "\"\r\n";
-    }
-
-    // 统计跟着已删除的成员走
-    g.job.out.st.deleteCandidates = 0;
-    g.job.out.st.reclaimBytes = 0;
-    for (const auto& grp : g.job.out.groups) {
-        const GroupView gv = viewOf(g.job.out, grp);
-        g.job.out.st.deleteCandidates += gv.deletable;
-        g.job.out.st.reclaimBytes += gv.reclaim;
     }
 
     sendResponse(s, 200, "OK",

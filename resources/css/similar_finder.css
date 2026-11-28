@@ -1,14 +1,9 @@
-/* similar_finder.css - 相似图查找窗口（复用 style.css 的主题变量与 .btn） */
-
-html, body {
-    height: 100%;
-    overflow: hidden;
-}
+/* 相似图查找窗口（复用 style.css 的主题变量与 .btn；html/body 的高度与滚动已由 style.css 定好） */
 
 .sf-app {
     display: flex;
     flex-direction: column;
-    height: 100vh;
+    height: 100%;
 }
 
 .sf-spacer {
@@ -95,12 +90,6 @@ html, body {
     font-size: 12px;
     font-weight: 600;
     color: var(--text-dim);
-    text-transform: none;
-}
-
-.sf-block-actions {
-    display: flex;
-    gap: 6px;
 }
 
 .sf-hint {
@@ -119,7 +108,6 @@ html, body {
     border-bottom: 1px solid var(--border);
     background: var(--bg-panel);
 }
-.sf-directory .sf-block { margin-bottom: 0; }
 .sf-directory .sf-block-head { margin-bottom: 4px; }
 
 /* 纵向滚动条与表头共享容器，列不会错位 */
@@ -154,9 +142,8 @@ html, body {
 .sf-exclude-row { grid-template-columns: 18px minmax(0, 1fr) 56px 24px; }
 .sf-app.sf-edit-dir .sf-exclude-row > .sf-icon-btn { grid-column: 10; justify-self: center; }
 
-/* 收起时隐藏右侧的状态列按钮与操作按钮 */
+/* 收起时隐藏右侧的状态列按钮、移除按钮与说明 */
 .sf-app:not(.sf-edit-dir) .sf-col-opt,
-.sf-app:not(.sf-edit-dir) .sf-root-ops,
 .sf-app:not(.sf-edit-dir) .sf-directory-help { display: none; }
 
 .sf-table-head { background: var(--bg-input); border-bottom: 1px solid var(--border); font-size: 12px; position: sticky; top: 0; z-index: 1; }
@@ -166,7 +153,7 @@ html, body {
 .sf-root-row:nth-child(even), .sf-exclude-row { background: var(--bg-input); }
 .sf-root-row:hover { background: var(--accent-soft); }
 
-/* 拖动排序：⋮⋮ 是拖动把手，整行也可起拖（输入框里拖是选文字，不触发排序） */
+/* 拖动排序：只有按住 ⋮⋮ 才能起拖，其余位置（含路径输入框）保持正常的选文字行为 */
 .sf-root-row input { cursor: text; }
 .sf-drag-handle {
     grid-column: 9; grid-row: 1;        /* 固定在 ✕ 左侧那一列 */
@@ -185,13 +172,13 @@ html, body {
 .sf-root-row.sf-dragging { opacity: 0.4; }
 .sf-root-row.sf-drop-before { box-shadow: inset 0 2px 0 var(--accent); }
 .sf-root-row.sf-drop-after { box-shadow: inset 0 -2px 0 var(--accent); }
-.sf-root-path-input[type="text"], input.sf-exclude-input {
+.sf-root-path-input, .sf-exclude-input {
     width: 100%; min-width: 0; box-sizing: border-box;
     border: 1px solid transparent; border-radius: 3px;
     color: var(--text); background: transparent;
     text-overflow: ellipsis;
 }
-.sf-root-path-input:focus, input.sf-exclude-input:focus { border-color: var(--accent); outline: none; background: var(--bg-input); }
+.sf-root-path-input:focus, .sf-exclude-input:focus { border-color: var(--accent); outline: none; background: var(--bg-input); }
 .sf-root-path-input::placeholder { color: var(--text-dim); opacity: 0.7; }
 .sf-excluded .sf-root-path-input, .sf-exclude-input, .sf-exclude-status { color: var(--danger); }
 .sf-exclude-status { text-align: center; font-size: 11px; }
@@ -200,12 +187,6 @@ html, body {
     font-size: 11px; line-height: 18px; white-space: nowrap; margin: 0;
 }
 .sf-state-toggle.active { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
-.sf-root-ops { display: flex; justify-content: flex-end; gap: 2px; white-space: nowrap; }
-/* 操作列只剩一个叉号，固定 20px 正好填满列宽，左右不留空白 */
-.sf-root-ops .btn {
-    width: 20px; padding: 0; font-size: 11px; min-height: 20px; line-height: 18px;
-    white-space: nowrap; flex-shrink: 0; margin: 0; text-align: center;
-}
 /* 行首文件夹图标：无边框、无内边距，只留图标本身 */
 .sf-dir-pick.btn {
     width: 20px; min-width: 20px; min-height: 20px; padding: 0; margin: 0;
@@ -288,7 +269,6 @@ html, body {
     grid-area: desc;
     font-size: 10px; line-height: 1.4;
     color: var(--text-dim);
-    overflow: hidden; text-overflow: ellipsis;
 }
 /* 关掉的项整体变淡，表示不参与判定 */
 .sf-th-row.sf-th-off { opacity: 0.55; }
@@ -301,6 +281,9 @@ html, body {
     font-size: 12px;
     cursor: pointer;
 }
+
+/* 同一块里第二组选项与上面那条说明拉开一点距离 */
+.sf-hint + .sf-check-row { margin-top: 8px; }
 
 /* ---------------- 结果区 ---------------- */
 
@@ -352,6 +335,15 @@ html, body {
     display: flex;
     gap: 6px;
     flex: 0 0 auto;
+}
+
+/* 工具栏里的“自动选择”下拉：动作菜单性质，宽度按内容；高度对齐旁边的 compact 按钮 */
+.sf-auto-pick {
+    width: auto;
+    flex: 0 0 auto;
+    height: 24px;
+    padding: 0 4px;
+    font-size: 12px;
 }
 
 .sf-progress {
@@ -581,8 +573,10 @@ html, body {
     order: 0; flex: 0 0 36px; width: 36px; height: 26px;
     border-radius: 2px; background: var(--image-stage-bg);
 }
+/* 文件名列固定宽度：宽度跟着内容变会让下面各行的路径起点参差不齐。
+   clamp 保证窄窗口下不挤，同一组内所有行容器同宽，所以列仍然对齐 */
 .sf-items.sf-list .sf-item-name {
-    order: 10; flex: 0 1 auto; max-width: 42%; padding: 0;
+    order: 10; flex: 0 0 clamp(120px, 20%, 240px); padding: 0;
     font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .sf-items.sf-list .sf-item-path {
@@ -590,8 +584,9 @@ html, body {
     display: block; font-size: 11px; color: var(--text-dim);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left;
 }
+/* 尺寸列给个下限并右对齐，路径列的右边界也大致齐平 */
 .sf-items.sf-list .sf-item-meta {
-    order: 30; flex: 0 0 auto; padding: 0;
+    order: 30; flex: 0 0 auto; padding: 0; min-width: 108px; text-align: right;
     font-size: 11px; white-space: nowrap;
 }
 .sf-items.sf-list .sf-role {

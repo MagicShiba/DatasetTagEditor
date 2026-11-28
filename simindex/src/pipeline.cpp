@@ -138,6 +138,81 @@ struct ScopedProgress {
     }
 };
 
+// 文件（而不是目录）是否还存在
+bool fileExists(const std::wstring& p) {
+    const DWORD a = GetFileAttributesW(longPath(p).c_str());
+    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+// file 相对 root 的路径；file 就是根目录本身时返回 false
+bool relToRoot(const std::wstring& file, const std::wstring& root, std::wstring& rel) {
+    if (!pathStartsWith(file, root) || file.size() <= root.size()) return false;
+    size_t start = root.size();
+    if (file[start] == L'\\') start++;
+    if (start >= file.size()) return false;
+    rel = file.substr(start);
+    return true;
+}
+
+// 该路径是否落在本次扫描"按配置应当枚举到"的范围内。
+// 只有范围内的条目才可能在本次扫描里消失；范围外的一律保留 ——
+// 例如这次没勾“扫描子目录”，子目录里的哈希必须原样留着，下次勾回来直接命中。
+bool inScanScope(const ScanOptions& opt, const std::wstring& file) {
+    std::wstring rel;
+    for (const auto& root : opt.roots) {
+        if (!relToRoot(file, root.path, rel)) continue;
+        const size_t slash = rel.find_last_of(L'\\');
+        const bool direct = (slash == std::wstring::npos);      // 直接躺在根目录下
+        if (direct ? !root.scanLevel : !root.scanChildren) continue;
+
+        bool excluded = false;
+        for (const auto& e : opt.exPaths) {
+            if (pathStartsWith(file, e)) { excluded = true; break; }
+        }
+        // 目录名通配排除只作用于目录，文件名本身不参与（与 walk 的口径一致）
+        if (!excluded && !opt.exNames.empty() && !direct) {
+            const std::wstring dir = rel.substr(0, slash);
+            size_t pos = 0;
+            while (!excluded && pos < dir.size()) {
+                const size_t nx = dir.find(L'\\', pos);
+                const std::wstring seg = dir.substr(pos, nx == std::wstring::npos ? std::wstring::npos : nx - pos);
+                for (const auto& pat : opt.exNames) {
+                    if (matchWildcard(seg, pat)) { excluded = true; break; }
+                }
+                if (nx == std::wstring::npos) break;
+                pos = nx + 1;
+            }
+        }
+        if (!excluded) return true;
+    }
+    return false;
+}
+
+// 合并本次扫描结果与旧索引（base 会被接管，返回后为空；base 为空表示没有旧索引）：
+//   1) 旧条目整体保留 —— 只扫了一个子目录时，别的目录的哈希不能丢；
+//   2) 本次产出（命中缓存或新算）的条目覆盖同名旧条目；
+//   3) 范围内、本次没产出、且文件已不存在 的条目清掉（删除或改名后的残留）。
+void mergeIndex(IndexMap& out, IndexMap* base,
+                const std::vector<ImageRec>& recs, const ScanOptions& opt) {
+    if (base) out = std::move(*base);
+    else out.clear();
+
+    for (auto& kv : out) kv.second.flags &= (uint8_t)~F_SEEN;   // 清掉上一轮留下的标记
+    for (const auto& r : recs) {
+        if (!(r.flags & (F_CACHED | F_HASHED))) continue;       // 取消扫描时没算完的不进索引
+        ImageRec& slot = out[r.path];
+        slot = r;
+        slot.flags |= F_SEEN;
+    }
+
+    if (!base) return;   // 没有旧索引就没有需要清理的残留
+    for (auto it = out.begin(); it != out.end(); ) {
+        if (it->second.flags & F_SEEN) { ++it; continue; }
+        if (!inScanScope(opt, it->first) || fileExists(it->first)) { ++it; continue; }
+        it = out.erase(it);
+    }
+}
+
 }  // namespace
 
 std::string runScan(const ScanOptions& opt, ProgressSink* sink, ScanOutcome& out) {
@@ -172,10 +247,15 @@ std::string runScan(const ScanOptions& opt, ProgressSink* sink, ScanOutcome& out
     // ---------- 2. 索引命中 ----------
     const bool cacheEnabled = !opt.memoryIndex && !opt.cacheDir.empty() && ensureDir(opt.cacheDir);
     const std::wstring indexFile = cacheEnabled ? opt.cacheDir + L"\\index.bin" : L"";
+    // 旧索引不只是命中来源，也是后面合并保存的底：只扫一部分目录时，
+    // 其他目录的哈希要原样留住，否则改一次勾选就得全量重算。
+    IndexMap diskIdx;                  // CLI 模式：从磁盘读出的索引
+    IndexMap* baseIdx = nullptr;
     if ((cacheEnabled || opt.memoryIndex) && opt.useCache) {
-        IndexMap idx;
-        if (opt.memoryIndex) idx = *opt.memoryIndex;
-        if (opt.memoryIndex || loadIndex(indexFile, idx)) {
+        if (opt.memoryIndex) baseIdx = opt.memoryIndex;
+        else if (loadIndex(indexFile, diskIdx)) baseIdx = &diskIdx;
+        if (baseIdx) {
+            const IndexMap& idx = *baseIdx;
             for (auto& r : out.recs) {
                 auto it = idx.find(r.path);
                 if (it == idx.end()) continue;
@@ -191,18 +271,24 @@ std::string runScan(const ScanOptions& opt, ProgressSink* sink, ScanOutcome& out
         }
     }
 
+    // 两个保存点共用：取消时也要把已算完的哈希合并进索引
+    auto persist = [&]() {
+        IndexMap merged;
+        mergeIndex(merged, baseIdx, out.recs, opt);
+        baseIdx = nullptr;          // 旧索引已被接管，别再用第二次
+        if (opt.memoryIndex) *opt.memoryIndex = std::move(merged);
+        else if (cacheEnabled) saveIndex(indexFile, merged);
+    };
+
     // ---------- 3. 解码 + 哈希（多线程） ----------
     std::vector<int> todo;
     todo.reserve(out.recs.size());
     for (size_t i = 0; i < out.recs.size(); i++) {
         if (!(out.recs[i].flags & F_CACHED)) todo.push_back((int)i);
     }
-    st.hashed = todo.size();
-
     int threads = opt.threads > 0 ? opt.threads : (int)std::thread::hardware_concurrency();
     threads = std::max(1, std::min(threads, 8));
     if (threads > (int)todo.size()) threads = std::max(1, (int)todo.size());
-    st.threads = threads;
 
     prog.setPhase("hash", todo.size());
 
@@ -231,6 +317,7 @@ std::string runScan(const ScanOptions& opt, ProgressSink* sink, ScanOutcome& out
                     r.phash = hr.phash; r.dhash = hr.dhash; r.whash = hr.whash;
                     memcpy(r.color, hr.color, 12);
                     r.cflag = hr.cflag; r.meanS = hr.meanS; r.meanV = hr.meanV; r.car = hr.car;
+                    r.flags |= F_HASHED;      // 标记“哈希有效”，取消扫描时据此决定哪些能进索引
                 } else {
                     out.recs[idx].flags |= F_FAILED;
                 }
@@ -260,10 +347,7 @@ std::string runScan(const ScanOptions& opt, ProgressSink* sink, ScanOutcome& out
 
     // ---------- 4.5 已取消：跳过聚类（省下的时间足够重跑一次），但索引照写 ----------
     if (cancelled) {
-        if (opt.memoryIndex) {
-            opt.memoryIndex->clear();
-            for (const auto& r : out.recs) opt.memoryIndex->emplace(r.path, r);
-        } else if (cacheEnabled) saveIndex(indexFile, out.recs);
+        persist();
         prog.finish("done", st.hashed, todo.size());
         return std::string();
     }
@@ -316,11 +400,8 @@ std::string runScan(const ScanOptions& opt, ProgressSink* sink, ScanOutcome& out
     }
     st.groups = out.groups.size();
 
-    // ---------- 7. 保存索引 ----------
-    if (opt.memoryIndex) {
-        opt.memoryIndex->clear();
-        for (const auto& r : out.recs) opt.memoryIndex->emplace(r.path, r);
-    } else if (cacheEnabled) saveIndex(indexFile, out.recs);
+    // ---------- 7. 保存索引（与旧索引合并，别把没扫到的目录冲掉） ----------
+    persist();
 
     prog.finish("done", st.hashed, todo.size());
     return std::string();

@@ -18,7 +18,6 @@ struct ScanStats {
     size_t skippedDirs = 0;
     uint64_t reclaimBytes = 0;
     uint64_t walkMs = 0, hashMs = 0, clusterMs = 0;
-    int threads = 0;
 
     int mode = 2;
     std::string modeName;

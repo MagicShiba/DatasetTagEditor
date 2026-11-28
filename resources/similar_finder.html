@@ -17,10 +17,8 @@
             <section class="sf-directory">
                 <div class="sf-block-head">
                     <span>扫描目录</span>
-                    <span class="sf-block-actions">
-                        <button class="btn compact" id="sf_toggle_edit"
-                                title="展开目录编辑区（显示状态列与排序按钮）">编辑</button>
-                    </span>
+                    <button class="btn compact" id="sf_toggle_edit"
+                            title="展开目录编辑区（显示状态列与排序按钮）">编辑</button>
                 </div>
                 <div class="sf-table-wrap">
                     <div class="sf-table-head" aria-hidden="true">
@@ -35,14 +33,14 @@
                         <span class="sf-col-opt sf-col-grip" title="按住 ⋮⋮ 拖动可调整目录顺序">⋮⋮</span>
                         <span class="sf-col-opt"></span>
                     </div>
-                    <div class="sf-root-table" id="sf_roots"></div>
+                    <div id="sf_roots"></div>
                 </div>
                 <button class="btn compact sf-add-row" id="sf_add_row"
                         title="直接新增一行，路径可手填，也可点行首文件夹图标选择">+ 添加目录</button>
                 <div class="sf-hint sf-directory-help">
                     <span><b>已保护：</b>不会自动选中删除。</span><span><b>主目录：</b>仅查找涉及主目录的重复组。</span>
                     <span><b>扫描本级：</b>扫描当前目录的文件。</span><span><b>搜索唯一项目：</b>删除该目录的副本，优先在其他目录保留一份。</span>
-                    <span>路径可直接编辑（行首 📁 走系统选择）；按住行首 ⋮⋮ 拖动可调整目录顺序，靠前的目录优先保留。</span>
+                    <span>路径可直接编辑（行首 📁 走系统选择）；按住行尾 ⋮⋮ 拖动可调整目录顺序，靠前的目录优先保留。</span>
                     <span>状态点击切换，自动保存且重启保留；修改目录设置后需重新扫描。</span>
                 </div>
             </section>
@@ -51,10 +49,8 @@
                 <section class="sf-block">
                     <div class="sf-block-head">
                         <span>相似度判定</span>
-                        <span class="sf-block-actions">
-                            <button class="btn compact" id="sf_th_reset"
-                                    title="把四项数值恢复成“标准”档">恢复标准</button>
-                        </span>
+                        <button class="btn compact" id="sf_th_reset"
+                                title="把四项数值恢复成“标准”档">恢复标准</button>
                     </div>
                     <div class="sf-preset-row">
                         <label class="sf-preset-label" for="sf_mode">预设</label>
@@ -69,11 +65,11 @@
                     <div class="sf-mode-desc" id="sf_mode_desc"></div>
 
                     <!-- 四项判定条件：可单独启用/禁用，数值为允许的最大差异 -->
-                    <div class="sf-th-list" id="sf_th_list">
+                    <div class="sf-th-list">
                         <div class="sf-th-row" data-key="phash">
                             <label class="sf-th-head">
                                 <input type="checkbox" class="sf-th-on" checked>
-                                <span class="sf-th-name">pHash</span>
+                                pHash
                             </label>
                             <input type="range" class="sf-th-range" min="0" max="64" step="1" value="8">
                             <input type="number" class="sf-th-num" min="0" max="64" step="1" value="8">
@@ -82,7 +78,7 @@
                         <div class="sf-th-row" data-key="dhash">
                             <label class="sf-th-head">
                                 <input type="checkbox" class="sf-th-on" checked>
-                                <span class="sf-th-name">dHash</span>
+                                dHash
                             </label>
                             <input type="range" class="sf-th-range" min="0" max="64" step="1" value="10">
                             <input type="number" class="sf-th-num" min="0" max="64" step="1" value="10">
@@ -91,7 +87,7 @@
                         <div class="sf-th-row" data-key="whash">
                             <label class="sf-th-head">
                                 <input type="checkbox" class="sf-th-on" checked>
-                                <span class="sf-th-name">wHash</span>
+                                wHash
                             </label>
                             <input type="range" class="sf-th-range" min="0" max="64" step="1" value="12">
                             <input type="number" class="sf-th-num" min="0" max="64" step="1" value="12">
@@ -100,15 +96,13 @@
                         <div class="sf-th-row" data-key="color">
                             <label class="sf-th-head">
                                 <input type="checkbox" class="sf-th-on" checked>
-                                <span class="sf-th-name">颜色</span>
+                                颜色
                             </label>
                             <input type="range" class="sf-th-range" min="0" max="100" step="1" value="22">
-                            <input type="number" class="sf-th-num sf-th-pct" min="0" max="100" step="1" value="22">
+                            <input type="number" class="sf-th-num" min="0" max="100" step="1" value="22">
                             <span class="sf-th-desc">配色差异（%），挡掉色调明显不同的图；灰度图跳过</span>
                         </div>
                     </div>
-                    <div class="sf-hint" id="sf_th_tip"></div>
-                    <div class="sf-hint" id="sf_thresholds"></div>
                 </section>
 
                 <section class="sf-block">
@@ -117,6 +111,11 @@
                         受保护目录已有副本时，仍额外保留一份
                     </label>
                     <div class="sf-hint">默认不保留：受保护目录里那张留下，其余全部可删。</div>
+                    <label class="sf-check-row">
+                        <input type="checkbox" id="sf_skip_protected_only">
+                        忽略整组都是保护图像的组
+                    </label>
+                    <div class="sf-hint">这些组里没有可删的副本，勾上后不再列出它们（仅影响显示，不改动文件）。</div>
                 </section>
             </div>
 
@@ -141,6 +140,14 @@
                             title="列表：显示文件名、路径、尺寸与大小">列表</button>
                 </div>
                 <div class="sf-toolbar-actions">
+                    <select class="sf-select sf-auto-pick" id="sf_auto_pick" disabled
+                            title="每组只保留一张（符合条件的那张），其余可删项自动勾选；受保护文件不受影响">
+                        <option value="">自动选择…</option>
+                        <option value="newest">保留最新</option>
+                        <option value="oldest">保留最旧</option>
+                        <option value="largest">保留最大</option>
+                        <option value="smallest">保留最小</option>
+                    </select>
                     <button class="btn compact" id="sf_select_all" disabled>全选重复项</button>
                     <button class="btn compact" id="sf_clear_sel" disabled>清除选择</button>
                     <button class="btn danger compact" id="sf_delete" disabled title="删除到系统回收站，可还原">删除选中</button>
