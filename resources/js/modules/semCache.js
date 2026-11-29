@@ -19,7 +19,7 @@ import {
     getStats, isImagePath, listFilesRecursiveParallel, createDirectory,
     readBinaryFile, writeBinaryFile, appendBinaryFile, removeFile, readTextFileSmart,
 } from "./api.js";
-import { canonicalPath as norm, dirKey, mapLimit } from "./utils.js";
+import { canonicalPath as norm, dirKey, mapLimit, appRoot } from "./utils.js";
 import {
     preprocVersion, budgetFromVersion, getTokenBudget, taskSignature, docSpaceOf,
     getTaskInfo, taskInfoFromSignature,
@@ -28,9 +28,11 @@ import {
 } from "./semBackend.js";
 
 const CAPTION_EXT = ".txt";         // 与主程序的 caption_ext 保持一致
-// 文本缓存版本：5 = 编码嗅探（GBK/GB18030）+ 任务前缀指纹进清单，
-// 两处都会改变向量本身，旧缓存一律作废。
-const TEXT_VERSION = 5;
+// 文本缓存版本：6 = 文档片段带行号 + RAG 长度进清单（长度变了切片边界就变，旧向量作废）
+const TEXT_VERSION = 6;
+
+// 文档切片的目标字符数，默认 1024；可在界面上调整（见 semanticSearch 的 ss_rag_len）
+export const DEFAULT_RAG_LEN = 1024;
 
 /**
  * 某目录实际使用的 token 预算。
@@ -62,7 +64,6 @@ const DOC_EXTS = new Set([
     ".ini", ".toml", ".xml", ".html", ".htm", ".css", ".js", ".mjs", ".ts", ".py",
     ".java", ".c", ".cpp", ".h", ".hpp", ".go", ".rs", ".sql", ".sh", ".bat", ".ps1",
 ]);
-const DOC_CHUNK_CHARS = 800;        // 单片目标字符数：中文约 1 字 ≈ 1.2 token，800 字≈1k token，留足余量
 const DOC_CHUNK_OVER = 120;         // 相邻片重叠，避免句子正好被切断导致语义丢失
 const DOC_MAX_CHUNKS = 400;         // 单文件切片上限（约 32 万字符），防止超大日志把缓存撑爆
 const DOC_MAX_BYTES = 4 * 1024 * 1024;   // 超过 4MB 的文件跳过：多半是二进制或被误判的巨型日志
@@ -79,17 +80,19 @@ function isDocPath(p) {
  * 优先落在句末标点或换行上（窗口后 40% 内找最近的边界），找不到才硬切；
  * 片间保留 DOC_CHUNK_OVER 字符的重叠，跨片提问时不至于"上半句在上一片、下半句在下一片"。
  * @param {string} raw
- * @returns {{start:number, len:number, text:string}[]}
+ * @param {number} chunkChars 单片目标字符数（RAG 长度，默认 DEFAULT_RAG_LEN）
+ * @returns {{start:number, len:number, text:string, line:number}[]}
  */
-function splitDoc(raw) {
+function splitDoc(raw, chunkChars = DEFAULT_RAG_LEN) {
     const s = String(raw || "").replace(/\r\n?/g, "\n");
     if (!s.trim()) return [];
+    const size = Math.max(128, Math.floor(chunkChars) || DEFAULT_RAG_LEN);
     const out = [];
     let i = 0;
     while (i < s.length && out.length < DOC_MAX_CHUNKS) {
-        let end = Math.min(s.length, i + DOC_CHUNK_CHARS);
+        let end = Math.min(s.length, i + size);
         if (end < s.length) {
-            const from = i + Math.floor(DOC_CHUNK_CHARS * 0.6);
+            const from = i + Math.floor(size * 0.6);
             const tail = s.slice(from, end);
             let cut = -1;
             for (let k = tail.length - 1; k >= 0; k--) {
@@ -98,7 +101,12 @@ function splitDoc(raw) {
             if (cut >= 0) end = from + cut + 1;
         }
         const piece = s.slice(i, end).trim();
-        if (piece) out.push({ start: i, len: piece.length, text: piece });
+        if (piece) {
+            // 行号：片段起点之前有多少个换行 +1。结果卡片第二行只显示这个数字。
+            let line = 1;
+            for (let k = 0; k < i; k++) if (s[k] === "\n") line++;
+            out.push({ start: i, len: piece.length, text: piece, line });
+        }
         if (end >= s.length) break;
         i = Math.max(end - DOC_CHUNK_OVER, i + 1);
     }
@@ -106,8 +114,7 @@ function splitDoc(raw) {
 }
 
 export function cacheDir() {
-    const root = (typeof NL_PATH !== "undefined" && NL_PATH) ? norm(NL_PATH) : "";
-    return `${root}/cache/semantic`;
+    return `${appRoot()}/cache/semantic`;
 }
 
 // 路径 → 稳定短哈希（FNV-1a 32 位），用于缓存文件名
@@ -662,19 +669,21 @@ function chunkIndices(count, lenOf, maxChars) {
  *   2) 目录里的纯文本文件 —— 按长度切片（kind: "doc"），一片一条向量
  * 按内容哈希判断是否重编码；文档以"整个文件"为单位，文件一改整组重编。
  * @param {string[]} dirs
- * @param {{onProgress?:Function}} opts
+ * @param {{onProgress?:Function, ragLen?:number}} opts
  * @returns {Promise<{encoded:number, caps:number, docFiles:number, pieces:number}>}
  */
 export async function buildTextCache(dirs, opts = {}) {
     const { onProgress } = opts;
+    const ragLen = Math.max(128, Math.floor(Number(opts.ragLen) || DEFAULT_RAG_LEN));
     // 前缀在这一刻定下来：整轮编码（可能几分钟）都用它，中途改选择也不会混进两份向量
     const info = getTaskInfo();
     const manRaw = await readTextManifest();
     // 索引空间（文档侧前缀）变了：旧向量虽然维度相同、但不在同一子空间，不能搬过来复用。
     // 只在检索系内部换查询写法（检索↔问答↔事实核查↔代码）时空间不变，已有向量原样保留。
-    const man = spaceMatches(manRaw)
+    // RAG 长度变了，切片边界就全变，旧向量不能复用
+    const man = spaceMatches(manRaw) && manRaw.ragLen === ragLen
         ? manRaw
-        : { version: TEXT_VERSION, dim: 0, items: [], task: `${info.query}||${info.doc}`, space: info.doc };
+        : { version: TEXT_VERSION, dim: 0, items: [], task: `${info.query}||${info.doc}`, space: info.doc, ragLen };
 
     // 1) 枚举：图片（找同名 caption）与纯文本文件
     const images = [];
@@ -724,7 +733,7 @@ export async function buildTextCache(dirs, opts = {}) {
             if (raw == null) return null;
             const text = String(raw);
             if (!text.trim()) return null;
-            const pieces = splitDoc(text);
+            const pieces = splitDoc(text, ragLen);
             if (!pieces.length) return null;
             return { path: p, kind: "doc", h: textHash(text), texts: pieces };
         } catch (e) {
@@ -739,6 +748,7 @@ export async function buildTextCache(dirs, opts = {}) {
         for (const t of u.texts) {
             targets.push({
                 path: u.path, kind: u.kind, h: u.h, start: t.start, len: t.len, text: t.text,
+                line: t.line || 1,
                 // 只留一小段预览：检索结果要显示"命中在哪"，但整片文本不该进清单
                 p: t.text.slice(0, 140),
             });
@@ -807,7 +817,7 @@ export async function buildTextCache(dirs, opts = {}) {
         items.push({
             path: targets[i].path, kind: targets[i].kind, h: targets[i].h,
             start: targets[i].start, len: targets[i].len, p: targets[i].p,
-            idx: items.length,
+            line: targets[i].line || 1, idx: items.length,
         });
         off += dim;
     }
@@ -832,7 +842,7 @@ export async function buildTextCache(dirs, opts = {}) {
         await removeFile(textVectorPath());
     }
     await writeJson(textCachePath(), {
-        version: TEXT_VERSION, dim: items.length ? dim : 0, items,
+        version: TEXT_VERSION, dim: items.length ? dim : 0, items, ragLen,
         task: `${info.query}||${info.doc}`, space: info.doc,
         taskId: info.taskId, taskName: info.taskName,
     });

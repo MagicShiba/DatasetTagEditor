@@ -65,17 +65,31 @@
                         <input type="number" id="ss_topk" min="5" max="500" step="5" value="50">
                     </div>
                     <div class="ss-field">
-                        <label for="ss_th_img">图像阈值</label>
-                        <input type="range" id="ss_th_img_range" min="0" max="0.99" step="0.01" value="0.75">
-                        <input type="number" id="ss_th_img" min="0" max="0.99" step="0.01" value="0.75">
+                        <label for="ss_th_img">图 → 图阈值</label>
+                        <input type="range" id="ss_th_img_range" min="0" max="0.99" step="0.01" value="0.8">
+                        <input type="number" id="ss_th_img" min="0" max="0.99" step="0.01" value="0.8">
                     </div>
                     <div class="ss-field">
-                        <label for="ss_th_txt">文本阈值</label>
-                        <input type="range" id="ss_th_txt_range" min="0" max="0.95" step="0.01" value="0.5">
-                        <input type="number" id="ss_th_txt" min="0" max="0.95" step="0.01" value="0.5">
+                        <label for="ss_th_txtimg">文 → 图阈值</label>
+                        <input type="range" id="ss_th_txtimg_range" min="0" max="0.99" step="0.01" value="0.7">
+                        <input type="number" id="ss_th_txtimg" min="0" max="0.99" step="0.01" value="0.7">
                     </div>
-                    <div class="ss-hint" title="以图搜图用图像阈值，文字检索用文本阈值；设为 0 表示不设限，只按相似度取前 N 个">
-                        图像与文本分数分布不同，分开设；图文同时检索按各半融合。0 = 不设限。
+                    <div class="ss-field">
+                        <label for="ss_th_txt">文 → 文阈值</label>
+                        <input type="range" id="ss_th_txt_range" min="0" max="0.99" step="0.01" value="0.9">
+                        <input type="number" id="ss_th_txt" min="0" max="0.99" step="0.01" value="0.9">
+                    </div>
+                    <div class="ss-hint" title="三种检索各用一个阈值；设为 0 表示不设限，只按相似度取前 N 个；图文同搜按各半融合">
+                        图找图 / 文找图 / 文找文各用各的阈值；0 = 不设限。
+                    </div>
+
+                    <div class="ss-field">
+                        <label for="ss_rag_len">RAG 长度</label>
+                        <input type="range" id="ss_rag_len_range" min="256" max="4096" step="128" value="1024">
+                        <input type="number" id="ss_rag_len" min="256" max="4096" step="64" value="1024">
+                    </div>
+                    <div class="ss-hint" title="文档切片的目标字符数。改动后点「编码 / 更新缓存」重建文本索引">
+                        文档切片长度（字符）；改后需重建文本缓存。
                     </div>
 
                     <!-- 任务类型：官方 EmbeddingGemma 2 的 7 类文本任务前缀，按两族分组。
@@ -115,7 +129,8 @@
                         </label>
                     </div>
                     <div class="ss-hint">
-                        勾选后不查图像向量，只在文本片段里找：图片 caption 与 txt / md 等文档都能命中。
+                        勾选后不查图像向量，只在文本片段里找：图片 caption 与 txt / md 等文档都能命中；
+                        这时用查询图检索也走这里（以图搜文）。
                     </div>
                 </section>
             </div>

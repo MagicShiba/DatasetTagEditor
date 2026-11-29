@@ -29,7 +29,7 @@
     flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
-    padding: 8px 8px 0;
+    padding: 6px;
     scrollbar-gutter: stable;
 }
 
@@ -381,14 +381,9 @@ input.ss-path-input::placeholder {
     justify-content: flex-end;
 }
 
-/* 目录行里的图标按钮要更小：两枚并排在 42px 列里，按钮大了会顶出去 */
 .ss-folder-actions .ss-icon-btn {
-    width: 19px;
-    height: 19px;
-    font-size: 11px;
 }
 
-/* 表头下方的「+ 添加目录」：直接插一行空行，不走系统对话框（与 sf-add-row 同款） */
 .ss-add-row.btn {
     display: block;
     width: 100%;
@@ -426,14 +421,9 @@ input.ss-path-input::placeholder {
     align-items: center;
     justify-content: center;
     width: 14px;
-    min-width: 14px;
     align-self: stretch;
-    min-height: 20px;
-    font-size: 11px;
-    line-height: 1;
     letter-spacing: -1px;
     color: var(--text-dim);
-    opacity: 0.55;
     cursor: grab;
     user-select: none;
     -webkit-user-select: none;
@@ -464,14 +454,13 @@ input.ss-path-input::placeholder {
 }
 
 .ss-icon-btn {
-    width: 24px;
-    height: 24px;
+    width: 20px;
+    height: 20px;
     padding: 0;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     border: 1px solid transparent;
-    border-radius: 5px;
     background: none;
     color: var(--text-dim);
     cursor: pointer;
@@ -494,10 +483,9 @@ input.ss-path-input::placeholder {
 
 .ss-field {
     display: grid;
-    grid-template-columns: 68px 1fr 62px;
+    grid-template-columns: auto 1fr 62px;
     gap: 6px;
     align-items: center;
-    margin-bottom: 7px;
     font-size: 12px;
 }
 
@@ -574,7 +562,7 @@ input.ss-path-input::placeholder {
 
 .ss-toolbar {
     flex: 0 0 auto;
-    padding: 10px 12px;
+    padding: 6px;
     border-bottom: 1px solid var(--border);
 }
 
@@ -587,12 +575,14 @@ input.ss-path-input::placeholder {
 
 /* 搜索框：输入框与查询图槽共用一层边框，视觉上就是一个"带附件的输入框" */
 .ss-query-box {
+    --ss-query-h: 30px;   /* 输入框内容高度（不含上下 padding） */
+    --ss-query-pad: 4px;  /* 输入框内边距：查询图要抵掉它才能贴满整个输入框 */
     flex: 1 1 260px;
     min-width: 0;
     display: flex;
     align-items: center;
     gap: 3px;
-    padding: 3px 5px 3px 4px;
+    padding: var(--ss-query-pad);
     border: 1px solid var(--border);
     border-radius: 6px;
     background: var(--bg-input);
@@ -627,10 +617,21 @@ input.ss-path-input::placeholder {
     outline-offset: 1px;
 }
 
-/* 有图时略微加宽、提高，缩略图才看得出内容，而不是和图标一样大 */
+/* 贴满整格时轮廓改画在内侧，否则会盖到输入框边框上 */
+.ss-img-slot.has-img:focus-visible {
+    outline-offset: -2px;
+}
+
+/* 有图时缩略图要占满输入框的整个高度：用负外边距抵掉外层 padding，
+   一路撑到贴着边框（尺寸 = 内容高 + 两侧 padding），并做成正方形。
+   align-items:center 会让多出来的高度上下均分，正好与外框内沿齐平 */
 .ss-img-slot.has-img {
-    width: 30px;
-    height: 26px;
+    --ss-slot-h: calc(var(--ss-query-h) + var(--ss-query-pad) * 2);
+    width: var(--ss-slot-h);
+    height: var(--ss-slot-h);
+    margin: calc(var(--ss-query-pad) * -1) 0 calc(var(--ss-query-pad) * -1) calc(var(--ss-query-pad) * -1);
+    border-radius: 5px 0 0 5px;   /* 左侧圆角跟随外框，右侧保持直角 */
+    overflow: hidden;
     color: var(--text);
 }
 
@@ -645,12 +646,12 @@ input.ss-path-input::placeholder {
 
 .ss-img-thumb {
     display: block;
+    box-sizing: border-box;
     width: 100%;
     height: 100%;
     object-fit: cover;
-    overflow: hidden;
     border: 1px solid var(--accent, #0d6efd);
-    border-radius: 4px;
+    border-radius: inherit;   /* 跟随图槽圆角，贴边时不露出方角 */
     background: var(--bg-input);
     cursor: pointer;
 }
@@ -659,11 +660,12 @@ input.ss-path-input::placeholder {
     display: none;
 }
 
-/* 缩略图角上的清除钮：13px，压在缩略图右上角，不遮住画面主体 */
+/* 缩略图角上的清除钮：13px，压在缩略图右上角内侧（图槽已贴到边框，露到外面会溢出输入框） */
 .ss-img-clear {
     position: absolute;
-    top: -2px;
-    right: -2px;
+    z-index: 1;
+    top: 1px;
+    right: 1px;
     width: 13px;
     height: 13px;
     padding: 0;
@@ -695,7 +697,9 @@ input.ss-path-input::placeholder {
     flex: 1 1 auto;
     width: auto;
     min-width: 0;
-    padding: 6px 4px;
+    height: var(--ss-query-h);
+    box-sizing: border-box;
+    padding: 0 4px;
     font-size: 13px;
     border: 0;
     border-radius: 0;
@@ -773,21 +777,15 @@ input.ss-path-input::placeholder {
 
 .ss-results {
     flex: 1 1 auto;
-    /* min-height:0 是关键：flex 子项默认 min-height:auto，网格内容会把结果区
-       顶到超出窗口高度，右栏就只剩上面一小块可见。加上它才是"区域内滚动"。 */
     min-height: 0;
     overflow-y: auto;
     overflow-x: hidden;
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-    /* grid-auto-rows:max-content 是第二个关键：行高用 auto 时，卡片里 aspect-ratio
-       缩略图的高度不参与行尺寸计算，行只按文字算（约 74px），229px 高的卡片就压到
-       下一行上去、互相重叠。显式 max-content 让行高按卡片的真实高度铺开。 */
     grid-auto-rows: max-content;
-    gap: 10px;
-    padding: 12px;
     align-content: start;
     align-items: start;
+    gap: 4px;
 }
 
 .ss-card {
@@ -838,7 +836,7 @@ input.ss-path-input::placeholder {
     align-items: center;
     gap: 6px;
     min-width: 0;
-    padding: 6px 8px 0;
+    padding: 2px 4px 0;
 }
 
 .ss-ext {
@@ -861,13 +859,9 @@ input.ss-path-input::placeholder {
 }
 
 .ss-card-snippet {
-    margin: 5px 8px 0;
-    padding: 5px 8px;
-    border-left: 2px solid var(--accent, #0d6efd);
-    border-radius: 3px;
+    padding: 2px;
     background: var(--bg-input);
     font-size: 10px;
-    line-height: 1.55;
     color: var(--text-dim);
     display: -webkit-box;
     -webkit-line-clamp: 2;
@@ -878,21 +872,15 @@ input.ss-path-input::placeholder {
 
 /* 文档命中：原文是主角，给到五行；再长就看 tooltip */
 .ss-card-snippet.prominent {
-    margin-top: 6px;
     font-size: 11.5px;
-    line-height: 1.6;
     color: var(--text);
-    -webkit-line-clamp: 5;
+    -webkit-line-clamp: 6;
 }
 
-/* 图片卡片里的 caption：排在 meta 之后当卡片最后一块，补一点下边距 */
-.ss-card-meta + .ss-card-snippet {
-    margin-bottom: 8px;
-}
 
 /* 同一文件的其它命中段 */
 .ss-hits {
-    padding: 6px 8px 0;
+    padding:2px;
 }
 
 .ss-hits-toggle {
@@ -914,30 +902,44 @@ input.ss-path-input::placeholder {
 }
 
 .ss-hits-list {
-    margin-top: 4px;
     display: flex;
     flex-direction: column;
-    gap: 3px;
     max-height: 200px;
     overflow-y: auto;
 }
 
+/* display:flex 会盖掉 [hidden] 的 UA 样式，补回来，否则开关点了不生效 */
+.ss-hits-list[hidden] {
+    display: none;
+}
+
 .ss-hit {
     display: grid;
-    grid-template-columns: 66px 34px minmax(0, 1fr);
+    grid-template-columns: auto auto minmax(0, 1fr);
     gap: 4px;
-    align-items: baseline;
-    padding: 3px 5px;
-    border-radius: 3px;
+    align-items: center;
+    padding: 2px;
     background: var(--bg-input);
     font-size: 10px;
 }
 
 .ss-hit-pos {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    line-height: 1.25;
     color: var(--text-dim);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    font-variant-numeric: tabular-nums;
+}
+
+/* 第一行只有序号数字；第二行是原文行号，颜色更淡、字号更小 */
+.ss-hit-ord {
+    color: var(--text);
+}
+
+.ss-hit-line {
+    font-size: 9px;
+    opacity: 0.75;
 }
 
 .ss-hit-score {
@@ -968,7 +970,7 @@ input.ss-path-input::placeholder {
 }
 
 .ss-card-meta {
-    padding: 5px 8px 6px;
+    padding: 2px;
     min-width: 0;
 }
 
@@ -999,9 +1001,7 @@ input.ss-path-input::placeholder {
 }
 
 .ss-cluster {
-    margin-bottom: 10px;
     border: 1px solid var(--border);
-    border-radius: 8px;
     background: var(--bg-panel);
     overflow: hidden;
 }
@@ -1045,8 +1045,8 @@ input.ss-path-input::placeholder {
     grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
     /* 同 .ss-results：缩略图用 aspect-ratio 时不显式给 max-content 会让成员格子互相压住 */
     grid-auto-rows: max-content;
-    gap: 6px;
-    padding: 8px;
+    gap: 2px;
+    padding: 2px;
 }
 
 /* 文本簇的成员是一段段文字，格子得宽一点 */

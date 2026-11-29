@@ -11,9 +11,11 @@
 //   才接受 multimodal_data，这是图像通道的唯一入口。
 
 import { pathExists } from "./api.js";
-import { canonicalPath as norm, mapLimit, sleep } from "./utils.js";
+import { canonicalPath as norm, mapLimit, sleep, errText } from "./utils.js";
+import { readRecord, writeRecord, clearRecord, pidName, listenerPid, listeners, killPid, killRecordedServer } from "./semServerRecord.js";
 
 const PORT_BASE = 47900;          // 端口从这里开始试，避开 simindex(47600) 与 LMS(1234)
+const PORT_SPAN = 12;             // 端口段长度（pickPort 也试这么多个）；扫残留实例时只认这一段
 const HEALTH_WAIT_MS = 45000;     // 等后端就绪的上限，CUDA 版首次加载模型要十几秒，冷启动更久
 const CONTEXT = 4096;             // 上下文长度，够一批 16 张 × ~130 token
 const PATCH = 16;                 // 视觉 patch 边长
@@ -80,7 +82,7 @@ export function setTokenBudget(n) {
 // 文本清单记着建它时的文档前缀，同一空间里可以自由换查询写法，换族才需要重建。
 //
 // 改这里的前缀等于换了文本向量，必须同时 bump semCache 里的 TEXT_VERSION（或让空间指纹失配）。
-export const DOC_TEMPLATE = "title: none | text: ";
+const DOC_TEMPLATE = "title: none | text: ";
 
 /** 任务分组：界面按它做 optgroup，也让"共用文档向量"这件事在 UI 上一眼可见 */
 export const TASK_FAMILIES = [
@@ -266,9 +268,7 @@ const perf = { prepareMs: 0, inferMs: 0, readMs: 0, decodeMs: 0, scaleMs: 0, jpe
 export function getEncodeStats() { return { ...perf }; }
 export { BATCH_MAX };
 
-const errText = (e) => (e && (e.message || e.code)) || String(e);
-
-let ctx = null;              // { port, marker, procId, backend, model }
+let ctx = null;              // { port, marker, procId, pid, backend, model, adopted }
 let ensurePromise = null;
 let closing = false;
 
@@ -769,6 +769,149 @@ async function spawnServer(cmd, cfg) {
 }
 
 /**
+ * 探一下某个端口上的 llama-server 是否可用：返回 { marker, model } 或 null。
+ * 用来判断"上次留下的实例还能不能直接接管"。
+ */
+async function probeServer(port, timeoutMs = 1500) {
+    try {
+        const res = await fetch(`http://127.0.0.1:${port}/props`, { signal: AbortSignal.timeout(timeoutMs) });
+        if (!res.ok) return null;
+        const props = await res.json();
+        if (!props || !props.media_marker) return null;
+        return { marker: props.media_marker, model: norm(props.model_path || "") };
+    } catch (e) {
+        return null;
+    }
+}
+
+/**
+ * 记录里的属主进程是否还活着（另一个仍在运行的实例）。
+ * 活着就说明这份后端还有人用，可以接管使用，但绝不能替别人结束它。
+ */
+async function ownerBusy(rec) {
+    if (!rec || !rec.ownerPid) return false;
+    if (Number(rec.ownerPid) === (await myPid())) return false;
+    return !!(await pidName(rec.ownerPid));
+}
+
+// 当前进程号；取不到就返回 0（浏览器模式等）
+async function myPid() {
+    try { return Number(await Neutralino.app.getProcessId()) || 0; } catch (e) { return 0; }
+}
+
+/**
+ * 接管一个已经在跑的实例：重置本进程的进程状态，ctx 打上 adopted
+ * （关窗时不主动结束，留给程序退出时统一收）。
+ * 「记录里找到的」和「扫端口找到的」两条路径共用这一段，免得两处各写一遍。
+ */
+function adoptContext({ port, marker, pid, backendDir, backend, model }) {
+    curProcId = null;          // 不是本窗口起的，没有 Neutralino 句柄，也不必订阅输出
+    curProcPid = pid;
+    curProcDead = false;
+    curProcCode = null;
+    curProcErr = "";
+    ctx = { port, marker, procId: null, pid, backendDir, backend, model, adopted: true };
+    return ctx;
+}
+
+/**
+ * 接管上次遗留的后端（同一个 llama-server，不重新拉起）。
+ *
+ * 记录文件只由本程序写，所以"记录里还活着的 llama-server"必然是自己起的那个：
+ * 模型对得上就直接用，省掉十几秒的模型加载，也不会多占一份显存。
+ * 对不上/不服务时，只有确认它不是另一个仍在运行的实例拉起的，才顺手结束掉。
+ */
+async function tryAdopt(cfg) {
+    const rec = await readRecord();
+    if (!rec) return null;
+
+    // 映像名核对：PID 可能已被系统复用成别的程序，绝不能拿来当自己的后端
+    if ((await pidName(rec.pid)) !== "llama-server.exe") {
+        if (rec.stage === "starting") {
+            // 上次加载模型时被强制退出：记录里是 cmd 包装层，连树结束（/T 会带上 llama-server）
+            // 没杀掉就留着记录，下次启动还能再收
+            if (!(await ownerBusy(rec)) && await killPid(rec.pid)) {
+                await clearRecord();
+                pushLog(`清理未就绪的后端 ${rec.pid}`);
+            }
+            return null;
+        }
+        // 进程没了但端口可能还站着（cmd 包装层退出、PID 变了）：属主不忙时按端口找回并清掉。
+        // 属主是另一个还在运行的实例时不动这条记录 —— 那是它的收尾凭据，它会自己清。
+        if (!(await ownerBusy(rec))) await killRecordedServer();
+        return null;
+    }
+
+    const want = norm(cfg.model.text);
+    let probed = await probeServer(rec.port);
+    if (!probed) {
+        // 正在忙着编码时 /props 可能短暂不应答：等一下再探一次，
+        // 免得把另一个窗口正在用的实例误判成残留给结束掉
+        await sleep(600);
+        probed = await probeServer(rec.port, 4000);
+    }
+    const matchModel = !probed || !probed.model || probed.model === want;
+    if (!probed || !matchModel) {
+        // 活着但不服务或换了模型：多半是上次启动到一半被强制退出，收掉重新来
+        if (!(await ownerBusy(rec)) && await killPid(rec.pid)) {
+            await clearRecord();
+            pushLog(`清理上次遗留的后端 ${rec.pid}`);
+        }
+        return null;
+    }
+
+    adoptContext({
+        port: rec.port, marker: probed.marker, pid: rec.pid,
+        backendDir: rec.backendDir || "", backend: rec.backend || "", model: rec.model || want,
+    });
+    pushLog(`接管已有后端 :${rec.port} (pid ${rec.pid})，不重复启动`);
+    return ctx;
+}
+
+/**
+ * 没有记录时扫一遍自己的端口段，收拾上次留下的实例（记录文件被删、程序被强杀等情况）。
+ *
+ * 只在 PORT_BASE 起的一小段端口上找，且必须同时满足「映像是 llama-server.exe」
+ * 和「/props 里的模型就是我们这个模型」，才会认作自己的后端：
+ * 第一个接管使用，其余重复的直接结束 —— 它们本来就是同一份模型的多余副本。
+ */
+async function sweepOrphans(cfg) {
+    const want = norm(cfg.model.text);
+    const ports = Array.from({ length: PORT_SPAN }, (_, i) => PORT_BASE + i);
+    const byPort = await listeners(ports);
+
+    let keeper = null;
+    const extras = [];
+    for (const port of ports) {
+        const pid = Number(byPort[port]) || 0;
+        if (!pid) continue;
+        if ((await pidName(pid)) !== "llama-server.exe") continue;
+        const probed = await probeServer(port);
+        if (!probed || (probed.model && probed.model !== want)) continue;
+        if (!keeper) keeper = { pid, port, marker: probed.marker };
+        else extras.push({ pid, port });
+    }
+
+    for (const ex of extras) {
+        if (await killPid(ex.pid)) pushLog(`结束重复的后端 :${ex.port} (pid ${ex.pid})`);
+    }
+    if (!keeper) return null;
+
+    adoptContext({
+        port: keeper.port, marker: keeper.marker, pid: keeper.pid,
+        backendDir: cfg.backend.dir, backend: cfg.backend.name, model: cfg.model.text,
+    });
+    // 补一份记录：接管来的实例同样由本程序负责在退出时收掉
+    await writeRecord({
+        pid: ctx.pid, port: ctx.port,
+        model: ctx.model, backend: ctx.backend, backendDir: ctx.backendDir,
+        ownerPid: await myPid(), ts: Date.now(),
+    });
+    pushLog(`接管残留后端 :${keeper.port} (pid ${keeper.pid})，不重复启动`);
+    return ctx;
+}
+
+/**
  * 拉起 llama-server 并等到可服务。
  * @param {{backend:object, vendor:string, model:object, threads:number, gpuLayers:number}} cfg
  */
@@ -784,6 +927,13 @@ export async function ensureServer(cfg) {
         if (!cfg.model || !cfg.model.text) throw new Error("没有可用的 embedding 模型");
         if (!cfg.model.mmproj) throw new Error("模型缺少 mmproj 视觉编码器，无法处理图像");
 
+        // 先看有没有自己上次留下的实例可以直接用：同一份模型不该反复加载
+        const adopted = await tryAdopt(cfg);
+        if (adopted) return adopted;
+        // 记录不在（缓存被清、程序被强杀）时，扫一遍自己的端口段把残留实例接过来
+        const swept = await sweepOrphans(cfg);
+        if (swept) return swept;
+
         const port = await pickPort(PORT_BASE);
         const cmd = buildServerCommand(cfg, port);
 
@@ -797,6 +947,14 @@ export async function ensureServer(cfg) {
         const proc = await spawnServer(cmd, cfg);
         curProcId = proc.id;
         curProcPid = proc.pid;
+        // 先落一份"启动中"的记录：万一加载模型时程序被强制结束，下次能认出这个包装层并收掉，
+        // 不至于留下一个没人管的 llama-server 又新起第二个。
+        const ownerPid = await myPid();
+        await writeRecord({
+            pid: proc.pid, port, stage: "starting",
+            model: cfg.model.text, backend: cfg.backend.name, backendDir: cfg.backend.dir,
+            ownerPid, ts: Date.now(),
+        });
 
         const startedAt = Date.now();
         const deadline = startedAt + HEALTH_WAIT_MS;
@@ -817,15 +975,23 @@ export async function ensureServer(cfg) {
                 const props = await fetch(`http://127.0.0.1:${port}/props`).then((r) => r.json()).catch(() => null);
                 const marker = (props && props.media_marker) || "";
                 if (!marker) throw new Error("后端没有返回 media_marker，无法传图");
+                // 记录真实监听进程号：spawnProcess 拿到的是 cmd 包装层，
+                // 按监听者结束才是"精确结束这个 llama-server"（关窗/退出都靠它）
+                const listenPid = (await listenerPid(port)) || proc.pid;
                 ctx = {
                     port, marker,
                     procId: proc.id,     // Neutralino 内部 id
-                    pid: proc.pid,       // 真实进程号，结束进程要用它
+                    pid: listenPid,      // 真实进程号，结束进程要用它
                     backendDir: cfg.backend.dir,
                     backend: cfg.backend.name,
                     model: cfg.model.text,
                 };
-                pushLog(`就绪 :${port} (pid ${proc.pid})`);
+                await writeRecord({
+                    pid: listenPid, port,
+                    model: ctx.model, backend: ctx.backend, backendDir: ctx.backendDir,
+                    ownerPid: Number(ownerPid) || 0, ts: Date.now(),
+                });
+                pushLog(`就绪 :${port} (pid ${listenPid})`);
                 return ctx;
             }
         }
@@ -850,10 +1016,10 @@ async function killCurrentProc() {
     const pid = curProcPid;
     curProcPid = 0;
     if (!pid) return;
-    try {
-        await Neutralino.os.execCommand(`taskkill /PID ${pid} /T /F`, { cwd: "." });
+    if (await killPid(pid)) {
         pushLog(`已清理未就绪的后端进程 ${pid}`);
-    } catch (e) { /* 已经自己退出了 */ }
+        await clearRecord();
+    }
 }
 
 // 统一把 embedding 响应压成一维数组：不同端点/模式下返回结构可能是 [[...]] 或 [...]
@@ -921,6 +1087,9 @@ async function embedSlice(items, out, offset) {
     } catch (e) {
         if (payloadIdx.length === 1 || isFatalError(e)) {
             pushLog(`嵌入失败（${payloadIdx.length} 项）: ${errText(e)}`);
+            // 连接层失败说明后端已经不在了（接管的实例没有 exit 事件可等），
+            // 清掉上下文，下一次 ensureServer 才会重新拉起或再接管
+            if (isFatalError(e)) { ctx = null; curProcDead = true; }
             payloadIdx.forEach((i) => { out[offset + i] = null; });
             return;
         }
@@ -1003,11 +1172,17 @@ export async function shutdownServer() {
     ctx = null;
     curProcPid = 0;          // 别再对这个 PID 做任何操作，它可能被系统复用
     if (!owned) return;
-    try {
-        const target = owned.pid || owned.procId;
-        await Neutralino.os.execCommand(`taskkill /PID ${target} /T /F`, { cwd: owned.backendDir || "." });
+    if (owned.adopted) {
+        // 不是这个窗口拉起的：留着给其它窗口继续用，由程序退出时的统一收尾结束它
+        pushLog("后端由其它窗口拉起，保留运行");
+        return;
+    }
+    const target = owned.pid || owned.procId;
+    if (await killPid(target)) {
         pushLog(`已结束后端 PID ${target}`);
-    } catch (e) {
-        pushLog("结束后端失败（可能已自行退出）: " + errText(e));
+        await clearRecord();
+    } else {
+        // 没杀掉就别删记录：程序退出时主窗口还会按记录再收一次
+        pushLog(`结束后端未成功（PID ${target}），记录保留给退出流程兜底`);
     }
 }

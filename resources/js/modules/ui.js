@@ -7,7 +7,7 @@ import { PathFilter, FilterMode, FilterLogic, SortBy, SortOrder, joinTagsWithSep
 import { TagFilterState } from "./tagfilter_state.js";
 import * as api from "./api.js";
 import * as thumbs from "./thumbnails.js";
-import { normalizePath, getStem, getExtension, getImageMime, withSuffix, getBasename, getDirname, formatAspectRatio, floorToMultiple, splitCaption, splitCaptionWithSepts, setTagSeparators, normalizeSepSpaces, expandJsonInText, compressJsonInText } from "./utils.js";
+import { normalizePath, getStem, getExtension, getImageMime, withSuffix, getBasename, getDirname, formatAspectRatio, floorToMultiple, splitCaption, splitCaptionWithSepts, setTagSeparators, normalizeSepSpaces, expandJsonInText, compressJsonInText, errText } from "./utils.js";
 import { parseRules, applyHighlight, escapeHtml } from "./highlight.js";
 import { initAutocomplete, loadAutocompleteData, bindAutocomplete } from "./autocomplete.js";
 import * as llm from "./llm.js";
@@ -1651,7 +1651,8 @@ function initExtraTools() {
             try { await Neutralino.storage.setData("bbox_studio_init_data", payload); } catch (e) {}
         } catch (e) {}
         try {
-            await Neutralino.window.create("/bbox_studio.html", {
+            const parentPid = await Neutralino.app.getProcessId();
+            await Neutralino.window.create(`/bbox_studio.html?parentPid=${parentPid}`, {
                 title: t("extra_tools.bbox_studio_title") || "边界框画板",
                 width: 1280,
                 height: 800,
@@ -1666,8 +1667,9 @@ function initExtraTools() {
                 processArgs: "--window=bbox_studio_" + Date.now()
             });
         } catch (e) {
-            console.warn("window.create failed, fallback to window.open", e);
-            window.open("bbox_studio.html", "_blank", "width=1280,height=800");
+            // 这些子窗口全靠原生接口（文件系统/进程），用 window.open 开出来也没法用，直接报错
+            console.warn("window.create failed", e);
+            showToast("打开边界框画板失败：" + errText(e), "error");
         }
     });
     // 相似图查找：启动独立的应用程序级窗口（后端由该窗口自己拉起）
@@ -1690,8 +1692,8 @@ function initExtraTools() {
                 processArgs: "--window=similar_finder_" + Date.now()
             });
         } catch (e) {
-            console.warn("window.create failed, fallback to window.open", e);
-            window.open("similar_finder.html", "_blank", "width=1360,height=860");
+            console.warn("window.create failed", e);
+            showToast("打开相似图查找失败：" + errText(e), "error");
         }
     });
     // 语义搜索：同样是独立窗口，后端（llama-server）由该窗口自己拉起与关闭。
@@ -1716,8 +1718,8 @@ function initExtraTools() {
                 processArgs: "--window=semantic_search_" + Date.now()
             });
         } catch (e) {
-            console.warn("window.create failed, fallback to window.open", e);
-            window.open("semantic_search.html", "_blank", "width=1180,height=820");
+            console.warn("window.create failed", e);
+            showToast("打开语义搜索失败：" + errText(e), "error");
         }
     });
     // 图像分辨率调整：页面内浮窗，载入当前画廊选中的图像

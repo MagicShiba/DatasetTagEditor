@@ -8,6 +8,7 @@
 //      Neutralino 在 Windows 上会先包一层 cmd.exe，中文路径会被 GBK 破坏。
 
 import { pathExists, createDirectory, moveFile, removeFile } from "./api.js";
+import { appRoot, sleep, errText } from "./utils.js";
 
 const HEARTBEAT_MS = 15000;      // 心跳间隔，需远小于后端 --idle-exit（45 秒）
 const SPAWN_WAIT_MS = 8000;      // 等待后端就绪的上限
@@ -28,14 +29,6 @@ function pushLog(msg) {
 
 export function getBackendLogs() {
     return logs.slice();
-}
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const errText = (e) => (e && (e.message || e.code)) || String(e);
-
-function appRoot() {
-    const p = (typeof NL_PATH !== "undefined" && NL_PATH) ? String(NL_PATH) : "";
-    return p.replace(/\\/g, "/").replace(/\/+$/, "");
 }
 
 // 索引缓存目录（主程序负责读写，和缩略图缓存并列）

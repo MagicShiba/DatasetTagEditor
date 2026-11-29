@@ -8,46 +8,36 @@ import { initSimilarFinder } from "./modules/similarFinder.js";
 import { settings } from "./modules/config.js";
 import { applyThemeFromSettings } from "./modules/theme.js";
 import { shutdownBackend } from "./modules/simBackend.js";
+import { bootChildWindow, unregisterChildWindow } from "./modules/childWindows.js";
 
 let exiting = false;
+/** 关窗：停后端 → 注销登记 → 退出自己这个进程（本窗口是独立进程，不会牵连主窗口） */
 async function closeFinder() {
     if (exiting) return;
     exiting = true;
     await shutdownBackend();
+    await unregisterChildWindow();
     try { await Neutralino.app.exit(); } catch (e) { window.close(); }
 }
 
 // 原生窗口关闭事件必须显式等待清理，beforeunload 不会等待异步请求。
 Neutralino.events.on("windowClose", closeFinder);
-Neutralino.events.on("similarFinderParentExit", (event) => {
-    const parentPid = Number(new URLSearchParams(window.location.search).get("parentPid"));
-    if (parentPid && Number(event.detail?.parentPid) === parentPid) closeFinder();
-});
 Neutralino.events.on("serverOffline", () => { shutdownBackend(); });
-
-async function showWindow() {
-    try {
-        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-        if (typeof Neutralino !== "undefined" && Neutralino.window) {
-            await Neutralino.window.show();
-        }
-    } catch (e) { /* 浏览器模式下没有该接口 */ }
-}
 
 async function start() {
     try {
-        if (typeof Neutralino !== "undefined" && Neutralino.init) {
-            try { await Neutralino.init(); } catch (e) { console.warn("Neutralino init failed", e); }
-        }
-
-        // 主题跟随主程序（settings.json 里的 theme / accent_color）
-        try {
-            await settings.load();
-            applyThemeFromSettings();
-        } catch (e) { console.warn("settings load failed", e); }
-    } finally {
-        // 窗口创建时是 hidden 的：先显示出来，后端慢慢在后台起
-        await showWindow();
+        await bootChildWindow({
+            onExit: closeFinder,
+            onReady: async () => {
+                // 主题跟随主程序（settings.json 里的 theme / accent_color）
+                try {
+                    await settings.load();
+                    applyThemeFromSettings();
+                } catch (e) { console.warn("settings load failed", e); }
+            },
+        });
+    } catch (e) {
+        console.error("similar finder window init failed", e);
     }
 
     try {

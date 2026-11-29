@@ -228,6 +228,11 @@ export function sleep(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+// 异常转一行可读文本：Neutralino 的错误只有 code/message，控制台里还得拼一下
+export function errText(e) {
+    return (e && (e.message || e.code)) || String(e);
+}
+
 // 路径规范化的完整版：反斜杠转正斜杠、合并重复分隔符、去掉尾部分隔符。
 // 必须合并重复分隔符，否则 "E://a//b" 与 "E:\a\b" 会被当成两个目录、各存一份缓存；
 // UNC 路径开头的 "//" 要保留，不能一起压掉。
@@ -243,6 +248,13 @@ export function canonicalPath(p) {
 // 某个文件是否落在某目录下。它是"键"，不能拿去拼真实路径。
 export function dirKey(p) {
     return canonicalPath(p).toLowerCase();
+}
+
+// 应用根目录（Neutralino 注入的 NL_PATH）；浏览器模式下为空串。
+// 各处拼 cache/ 路径都从这里出发，别各自再写一遍 replace。
+export function appRoot() {
+    const p = (typeof NL_PATH !== "undefined" && NL_PATH) ? String(NL_PATH) : "";
+    return canonicalPath(p);
 }
 
 // 有并发上限的 map：IPC 与解码都是异步的，并发几个就能把往返延迟摊平，
@@ -593,4 +605,13 @@ export function cleanupTrailingSep(sep) {
     if (!sep) return "";
     if (sep.includes(".") || sep.includes("\u3002")) return sep;
     return "";
+}
+
+// 文件大小：人类可读（GB/MB/KB/B）
+export function formatBytes(n) {
+    const b = Number(n) || 0;
+    if (b >= 1073741824) return (b / 1073741824).toFixed(2) + " GB";
+    if (b >= 1048576) return (b / 1048576).toFixed(1) + " MB";
+    if (b >= 1024) return (b / 1024).toFixed(0) + " KB";
+    return b + " B";
 }

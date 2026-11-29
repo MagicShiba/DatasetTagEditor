@@ -1,51 +1,52 @@
 // semantic_search_main.js - 语义搜索独立窗口的入口
 //
-// 顺序：init + 套主题 → 立刻显示窗口 → 再初始化业务（环境探测要读目录，会慢一点）。
+// 顺序：init + 套主题 → 显示窗口 → 再初始化业务（环境探测要读目录，会慢一点）。
 // 窗口创建时是 hidden 的，先 show 再干活，避免"点了按钮半天没反应"。
 
-import { initSemanticSearch } from "./modules/semanticSearch.js";
+import { initSemanticSearch, flushSettings } from "./modules/semanticSearch.js";
 import { shutdownServer } from "./modules/semBackend.js";
+import { killRecordedServer } from "./modules/semServerRecord.js";
+import { bootChildWindow, unregisterChildWindow } from "./modules/childWindows.js";
 import { settings } from "./modules/config.js";
 import { applyThemeFromSettings } from "./modules/theme.js";
 
 let exiting = false;
 
-async function closeWindow() {
+/**
+ * 关窗收尾：存设置 → 关后端 → 注销登记 → 退出自己这个进程。
+ * 每个窗口都是独立进程，app.exit() 只结束本窗口，不会牵连主窗口。
+ * fromParent=true 表示主窗口已经不在了（守夜发现的）：这时记录里的 llama-server
+ * 没人收，由本窗口按记录结束掉。
+ */
+async function closeWindow(fromParent = false) {
     if (exiting) return;
     exiting = true;
+    // 先把防抖中的设置落盘（阈值、目录启用等），再关进程
+    await flushSettings();
     // 后端是独立进程，不结束会一直占显存
     await shutdownServer();
+    // 主窗口已经不在了：记录里的 llama-server 没人收，由本窗口按记录结束（内部自己吞错）
+    if (fromParent) await killRecordedServer();
+    await unregisterChildWindow();
     try { await Neutralino.app.exit(); } catch (e) { window.close(); }
 }
 
-Neutralino.events.on("windowClose", closeWindow);
+Neutralino.events.on("windowClose", () => closeWindow(false));
 Neutralino.events.on("serverOffline", () => { shutdownServer(); });
-// 主窗口退出时一并关闭（主程序广播的 parentPid 与自己的一致才关）
-Neutralino.events.on("semanticSearchParentExit", (event) => {
-    const parentPid = Number(new URLSearchParams(window.location.search).get("parentPid"));
-    if (parentPid && Number(event.detail && event.detail.parentPid) === parentPid) closeWindow();
-});
-
-async function showWindow() {
-    try {
-        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-        if (typeof Neutralino !== "undefined" && Neutralino.window) {
-            await Neutralino.window.show();
-        }
-    } catch (e) { /* 浏览器模式下没有该接口 */ }
-}
 
 async function start() {
     try {
-        if (typeof Neutralino !== "undefined" && Neutralino.init) {
-            try { await Neutralino.init(); } catch (e) { console.warn("Neutralino init failed", e); }
-        }
-        try {
-            await settings.load();
-            applyThemeFromSettings();
-        } catch (e) { console.warn("settings load failed", e); }
-    } finally {
-        await showWindow();
+        await bootChildWindow({
+            onExit: () => closeWindow(true),
+            onReady: async () => {
+                try {
+                    await settings.load();
+                    applyThemeFromSettings();
+                } catch (e) { console.warn("settings load failed", e); }
+            },
+        });
+    } catch (e) {
+        console.error("semantic search window init failed", e);
     }
 
     try {

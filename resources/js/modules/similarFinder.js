@@ -5,6 +5,8 @@
 
 import { ensureBackend, api, getBackendLogs, clearScanCache, getCacheDir, persistIndex, trashSelectedFiles } from "./simBackend.js";
 import { readBinaryFile, showFolderDialog, showMessageBox, revealInExplorer, openWithDefaultApp, createDirectory } from "./api.js";
+import { createFolderDrag } from "./folderDrag.js";
+import { formatBytes as fmtBytes } from "./utils.js";
 
 let saveQueue = Promise.resolve();
 // 目录与阈值配置跟着哈希索引一起放在 cache/simindex 里（清除缓存只删 index.bin，不动它）
@@ -83,14 +85,6 @@ function baseName(p) {
     const s = String(p || "");
     const i = Math.max(s.lastIndexOf("\\"), s.lastIndexOf("/"));
     return i >= 0 ? s.slice(i + 1) : s;
-}
-
-function fmtBytes(n) {
-    const b = Number(n) || 0;
-    if (b >= 1073741824) return (b / 1073741824).toFixed(2) + " GB";
-    if (b >= 1048576) return (b / 1048576).toFixed(1) + " MB";
-    if (b >= 1024) return Math.round(b / 1024) + " KB";
-    return b + " B";
 }
 
 function roleText(role) {
@@ -233,7 +227,7 @@ function renderRoots() {
         grip.setAttribute("aria-hidden", "true");
         row.appendChild(grip);
 
-        bindRowDrag(row, i);
+        folderDrag.bindRow(row, i);
         table.appendChild(row);
 
         r.excludes.forEach((ex, k) => {
@@ -269,96 +263,22 @@ function renderRoots() {
 
 // ---------------------------------------------------------------- 拖动排序
 
-let dragFrom = -1;              // 正在拖的目录下标
-let dragArmed = -1;             // 已按住把手、允许起拖的行下标
-let dropAt = null;              // { index, after } 落点
-
-function clearDropMarks() {
-    dropAt = null;
-    document.querySelectorAll(".sf-root-row").forEach((r) => {
-        r.classList.remove("sf-drop-before", "sf-drop-after");
-    });
-}
-
-// 撤销“可拖”状态：行默认不可拖，避免整行抢走鼠标拖动，导致输入框里选不了文字
-function releaseDragArm() {
-    dragArmed = -1;
-    document.querySelectorAll(".sf-root-row").forEach((r) => { r.draggable = false; });
-}
-
-// 每行挂上拖动：只有按住 ⋮⋮ 时该行才临时变成可拖，其余位置（路径输入框等）正常选文字
-function bindRowDrag(row, i) {
-    row.dataset.index = String(i);
-    row.draggable = false;
-    // 按下把手 = 允许本行起拖（mousedown 之后浏览器才判定拖拽，此处设置来得及）
-    row.querySelector(".sf-drag-handle").addEventListener("pointerdown", () => {
-        releaseDragArm();
-        dragArmed = i;
-        row.draggable = true;
-    });
-
-    row.addEventListener("dragstart", (e) => {
-        // 没按把手就冒出来的拖拽一律拦掉（例如拖选文字、拖图片）
-        if (dragArmed !== i) { e.preventDefault(); return; }
-        dragFrom = i;
-        row.classList.add("sf-dragging");
-        e.dataTransfer.effectAllowed = "move";
-        e.dataTransfer.setData("text/plain", String(i));   // Firefox 必须有数据才会派发 drop
-    });
-    row.addEventListener("dragend", () => {
-        dragFrom = -1;
-        clearDropMarks();
-        row.classList.remove("sf-dragging");
-        releaseDragArm();
-    });
-}
-
-// 拖动期间在目标行上画一条插入位置线
-function bindTableDrop() {
-    const table = $("sf_roots");
-
-    table.addEventListener("dragover", (e) => {
-        if (dragFrom < 0) return;
-        e.preventDefault();
-        e.dataTransfer.dropEffect = "move";
-        const target = e.target.closest(".sf-root-row");
-        if (!target) return;
-        const rect = target.getBoundingClientRect();
-        const after = e.clientY > rect.top + rect.height / 2;
-        dropAt = { index: Number(target.dataset.index), after };
-        document.querySelectorAll(".sf-root-row").forEach((r) => r.classList.remove("sf-drop-before", "sf-drop-after"));
-        target.classList.add(after ? "sf-drop-after" : "sf-drop-before");
-    });
-
-    table.addEventListener("drop", (e) => {
-        if (dragFrom < 0 || !dropAt) return;
-        e.preventDefault();
-        // 先按“插到目标行前/后”算出目标位置，再扣掉自己移走带来的位差
-        let to = dropAt.index + (dropAt.after ? 1 : 0);
-        if (to > dragFrom) to -= 1;
-        moveRootTo(dragFrom, to);
-    });
-
-    // 拖到表格外就撤销插入线
-    table.addEventListener("dragleave", (e) => {
-        if (!table.contains(e.relatedTarget)) clearDropMarks();
-    });
-
-    // 按住把手但没真正拖动就松手（或指针被取消）：立刻恢复“不可拖”，
-    // 否则这一行会一直保持可拖，紧接着在输入框里选文字又会被当成拖拽
-    document.addEventListener("pointerup", () => { if (dragFrom < 0) releaseDragArm(); });
-    document.addEventListener("pointercancel", () => { if (dragFrom < 0) releaseDragArm(); });
-}
+// 交互（把手起拖、插入线、落点重排）见 folderDrag.js，两个窗口共用同一套
+const folderDrag = createFolderDrag({
+    rowSelector: ".sf-root-row",
+    handleSelector: ".sf-drag-handle",
+    draggingClass: "sf-dragging",
+    dropClasses: ["sf-drop-before", "sf-drop-after"],
+    onDrop: (from, to) => moveRootTo(from, to),
+});
 
 // 把 from 位置的目录插到 to 位置（to 为移除自身后的下标）
 function moveRootTo(from, to) {
     if (from < 0 || from >= state.roots.length) return;
     const clamped = Math.max(0, Math.min(to, state.roots.length - 1));
-    if (clamped === from) { clearDropMarks(); return; }
+    if (clamped === from) return;
     const [item] = state.roots.splice(from, 1);
     state.roots.splice(clamped, 0, item);
-    dragFrom = -1;
-    clearDropMarks();
     renderRoots();
     saveState();
 }
@@ -1173,7 +1093,7 @@ function syncViewUI() {
 
 function bindUI() {
     $("sf_add_row").addEventListener("click", addEmptyRoot);
-    bindTableDrop();
+    folderDrag.bindTable($("sf_roots"));
     $("sf_toggle_edit").addEventListener("click", () => setDirEditing(!dirEditing));
 
     // 点到目录区（输入框/状态按钮获得焦点）就展开编辑态；点右侧结果区自动收起
