@@ -70,6 +70,50 @@ export async function listFilesRecursive(dir) {
     return results;
 }
 
+// 并发遍历目录（限流），返回所有文件绝对路径（统一正斜杠）。
+// 逐个目录串行 readDirectory 时，每次都是一轮 IPC 往返，几万张图的大目录树会卡几十秒；
+// 这里让多个目录同时读，代价只是结果顺序不确定（调用方需要按清单顺序时自己排）。
+export async function listFilesRecursiveParallel(dir, concurrency = 8) {
+    const results = [];
+    const root = normalizePath(dir);
+    const queue = [root];
+    let outstanding = 1;      // 排队中 + 正在读的目录数
+    let active = 0;           // 正在读的目录数
+    return new Promise((resolve) => {
+        const pump = () => {
+            while (active < concurrency && queue.length) {
+                const current = queue.shift();
+                active++;
+                Neutralino.filesystem.readDirectory(current).then((entries) => {
+                    for (const entry of entries) {
+                        const absPath = normalizePath(`${current}/${entry.entry}`);
+                        if (entry.type === "DIRECTORY") { queue.push(absPath); outstanding++; }
+                        else if (entry.type === "FILE") results.push(absPath);
+                    }
+                }).catch(() => {
+                    // 无权限/已删除的子目录：跳过即可
+                }).then(() => {
+                    active--;
+                    outstanding--;
+                    if (outstanding === 0) resolve(results);
+                    else pump();
+                });
+            }
+        };
+        pump();
+    });
+}
+
+// 追加二进制文件（存在就接在末尾，不存在则创建）
+export async function appendBinaryFile(p, data) {
+    try {
+        await Neutralino.filesystem.appendBinaryFile(p, data);
+        return true;
+    } catch (e) {
+        return false;
+    }
+}
+
 // 非递归读取目录文件
 export async function listFiles(dir) {
     const results = [];
@@ -91,6 +135,59 @@ export async function listFiles(dir) {
 export async function readTextFile(p) {
     try {
         return await Neutralino.filesystem.readFile(p);
+    } catch (e) {
+        return null;
+    }
+}
+
+// 把字节流解码成字符串。
+// 老数据集里的 .txt 有大量 GBK/GB2312 文件，按 UTF-8 读会整篇变成 U+FFFD（"锟斤拷"式乱码），
+// 语义检索拿这种文本编码等于白做，所以这里按 BOM → 严格 UTF-8 → GB18030 的顺序嗅探。
+// 严格模式很关键：TextDecoder 默认会把非法字节静默替换成 U+FFFD，不 fatal 就永远发现不了不是 UTF-8。
+export function decodeTextBuffer(buffer) {
+    const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+    if (!bytes.length) return "";
+    // 1) BOM：UTF-8 / UTF-16LE / UTF-16BE，有 BOM 就不必猜
+    if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+        return new TextDecoder("utf-8").decode(bytes.subarray(3));
+    }
+    if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+        return new TextDecoder("utf-16le").decode(bytes.subarray(2));
+    }
+    if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+        return new TextDecoder("utf-16be").decode(bytes.subarray(2));
+    }
+    // 1b) 无 BOM 的 UTF-16：ASCII/中文的 UTF-16 文本会每隔一个字节出现 0x00。
+    //     不先判断的话会落到 GB18030，整篇变成看不懂的汉字串。
+    if (bytes.length >= 8) {
+        const lim = Math.min(bytes.length, 4096);
+        let zeroOdd = 0;
+        let zeroEven = 0;
+        for (let i = 0; i < lim; i++) if (bytes[i] === 0) { if (i % 2) zeroOdd++; else zeroEven++; }
+        if (zeroOdd > lim * 0.2 && zeroEven < lim * 0.05) return new TextDecoder("utf-16le").decode(bytes);
+        if (zeroEven > lim * 0.2 && zeroOdd < lim * 0.05) return new TextDecoder("utf-16be").decode(bytes);
+    }
+    // 2) 严格 UTF-8：只要有一个非法字节就抛，不会把乱码当成正常文本
+    try {
+        return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch (e) { /* 不是 UTF-8，继续猜 */ }
+    // 3) GB18030：GBK / GB2312 / GB18030 的超集，覆盖绝大多数中文老文件
+    try {
+        const s = new TextDecoder("gb18030").decode(bytes);
+        const bad = (s.match(/\uFFFD/g) || []).length;
+        // GB18030 几乎不产生替换字符，出现成片替换说明字节根本不属于这套编码
+        if (bad <= Math.max(2, s.length * 0.01)) return s;
+    } catch (e) { /* 运行时不支持 gb18030 */ }
+    // 4) 兜底：宽松 UTF-8，至少能显示 ASCII 部分
+    return new TextDecoder("utf-8").decode(bytes);
+}
+
+// 读取文本文件并按 BOM / 字节特征自动识别编码（UTF-8 / UTF-16 / GBK / GB18030）
+export async function readTextFileSmart(p) {
+    const buf = await readBinaryFile(p);
+    if (!buf) return null;
+    try {
+        return decodeTextBuffer(buf);
     } catch (e) {
         return null;
     }

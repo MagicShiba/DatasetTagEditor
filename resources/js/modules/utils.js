@@ -228,6 +228,39 @@ export function sleep(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+// 路径规范化的完整版：反斜杠转正斜杠、合并重复分隔符、去掉尾部分隔符。
+// 必须合并重复分隔符，否则 "E://a//b" 与 "E:\a\b" 会被当成两个目录、各存一份缓存；
+// UNC 路径开头的 "//" 要保留，不能一起压掉。
+export function canonicalPath(p) {
+    let s = String(p || "").replace(/\\/g, "/");
+    const unc = s.startsWith("//");
+    s = s.replace(/\/{2,}/g, "/");
+    if (unc) s = "/" + s;
+    return s.replace(/\/+$/, "");
+}
+
+// 目录的比较键：规范化 + 小写。用来判断两个路径是不是同一个目录、
+// 某个文件是否落在某目录下。它是"键"，不能拿去拼真实路径。
+export function dirKey(p) {
+    return canonicalPath(p).toLowerCase();
+}
+
+// 有并发上限的 map：IPC 与解码都是异步的，并发几个就能把往返延迟摊平，
+// 又不会一次抛出太多任务把内存顶爆。
+export async function mapLimit(list, limit, fn) {
+    const out = new Array(list.length);
+    let next = 0;
+    const worker = async () => {
+        for (;;) {
+            const k = next++;
+            if (k >= list.length) return;
+            out[k] = await fn(list[k], k);
+        }
+    };
+    await Promise.all(Array.from({ length: Math.min(limit, list.length) }, worker));
+    return out;
+}
+
 // 常见宽高比列表（标签 + 宽/高数值 + 基准分母），覆盖横竖两种方向
 const ASPECT_RATIOS = [
     ["1:1", 1, 1],

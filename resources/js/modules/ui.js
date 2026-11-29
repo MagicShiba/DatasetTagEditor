@@ -1694,6 +1694,32 @@ function initExtraTools() {
             window.open("similar_finder.html", "_blank", "width=1360,height=860");
         }
     });
+    // 语义搜索：同样是独立窗口，后端（llama-server）由该窗口自己拉起与关闭。
+    // 带上当前选中的图，进去就能直接以图搜图（没有选中图时留空）。
+    const semanticSearchBtn = document.getElementById("btn_open_semantic_search");
+    if (semanticSearchBtn) semanticSearchBtn.addEventListener("click", async () => {
+        try {
+            const parentPid = await Neutralino.app.getProcessId();
+            const seed = app.gallerySelectedPath ? `&image=${encodeURIComponent(app.gallerySelectedPath)}` : "";
+            await Neutralino.window.create(`/semantic_search.html?parentPid=${parentPid}${seed}`, {
+                title: t("extra_tools.semantic_search_title") || "语义搜索",
+                width: 1180,
+                height: 820,
+                minWidth: 900,
+                minHeight: 560,
+                enableInspector: true,
+                borderless: false,
+                resizable: true,
+                maximizable: true,
+                hidden: true,
+                exitProcessOnClose: true,
+                processArgs: "--window=semantic_search_" + Date.now()
+            });
+        } catch (e) {
+            console.warn("window.create failed, fallback to window.open", e);
+            window.open("semantic_search.html", "_blank", "width=1180,height=820");
+        }
+    });
     // 图像分辨率调整：页面内浮窗，载入当前画廊选中的图像
     const imageToolBtn = document.getElementById("btn_open_image_tool");
     if (imageToolBtn) imageToolBtn.addEventListener("click", () => openImageTool(app.gallerySelectedPath || ""));

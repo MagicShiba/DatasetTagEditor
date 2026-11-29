@@ -3,12 +3,13 @@ import { initApp } from "./modules/app.js";
 import { setupUI, checkBeforeExit } from "./modules/ui.js";
 import { applyI18n } from "./modules/i18n.js";
 
-// 通知独立相似图窗口释放自己拥有的后端；父进程监测另作异常退出兜底。
-async function notifySimilarFinderExit() {
+// 通知独立窗口释放自己拥有的后端；父进程监测另作异常退出兜底。
+async function notifyChildWindowsExit() {
     try {
         const parentPid = await Neutralino.app.getProcessId();
         await Neutralino.events.broadcast("similarFinderParentExit", { parentPid });
-    } catch (e) { console.warn("相似图退出通知失败", e); }
+        await Neutralino.events.broadcast("semanticSearchParentExit", { parentPid });
+    } catch (e) { console.warn("子窗口退出通知失败", e); }
 }
 
 // 始终注册 windowClose 处理，否则刷新/自动重载后无法关闭窗口。
@@ -19,12 +20,12 @@ Neutralino.events.on("windowClose", async () => {
     try {
         const ok = await checkBeforeExit();
         if (ok) {
-            await notifySimilarFinderExit();
+            await notifyChildWindowsExit();
             Neutralino.app.exit();
         }
     } catch (e) {
         // 检测出错时仍先通知后端退出。
-        await notifySimilarFinderExit();
+        await notifyChildWindowsExit();
         Neutralino.app.exit();
     }
 });

@@ -1,0 +1,1166 @@
+/* 语义搜索窗口（复用 style.css 的主题变量与 .btn 基础样式） */
+
+.ss-app {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+}
+
+.ss-main {
+    flex: 1 1 auto;
+    display: flex;
+    min-height: 0;
+}
+
+/* ---------------- 左栏 ----------------
+   三段式布局（参考相似图查找）：顶部环境 + 目录区固定，中间设置区滚动，底部按钮固定。
+   这样任何窗口高度下都不会出现"滚动条套滚动条"或内容互相压住。 */
+
+.ss-side {
+    flex: 0 0 372px;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    border-right: 1px solid var(--border);
+    background: var(--bg-panel);
+}
+
+.ss-side-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 8px 8px 0;
+    scrollbar-gutter: stable;
+}
+
+.ss-side-foot {
+    flex: 0 0 auto;
+    padding: 10px 12px;
+    border-top: 1px solid var(--border);
+    background: var(--bg-panel);
+}
+
+.ss-side-foot .btn.primary {
+    width: 100%;
+    padding: 8px 12px;
+    font-size: 13px;
+}
+
+.ss-foot-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px;
+}
+
+.ss-foot-info {
+    flex: 1 1 auto;
+    font-size: 11px;
+    color: var(--text-dim);
+    text-align: right;
+}
+
+/* ---------------- 区块 ---------------- */
+
+.ss-block {
+    margin-bottom: 16px;
+}
+
+.ss-block-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-dim);
+}
+
+.ss-hint {
+    margin-top: 6px;
+    font-size: 11px;
+    line-height: 1.6;
+    color: var(--text-dim);
+}
+
+/* ---------------- 环境状态（默认一行） ---------------- */
+
+.ss-env {
+    flex: 0 0 auto;
+    margin: 6px 6px 0;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    background: var(--bg-input);
+}
+
+.ss-env-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px;
+    min-height: 30px;
+    font-size: 12px;
+}
+
+.ss-env-summary {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-dim);
+}
+
+.ss-env.ok .ss-env-summary {
+    color: var(--text);
+}
+
+.ss-env-link {
+    flex: 0 0 auto;
+    padding: 0 2px;
+    border: 0;
+    background: none;
+    color: var(--accent, #0d6efd);
+    font-size: 11px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.ss-env-link:hover {
+    text-decoration: underline;
+}
+
+.ss-env-head .ss-icon-btn {
+    width: 20px;
+    height: 20px;
+    font-size: 12px;
+}
+
+/* 展开后的详情：只在这里出现滚动，避免撑高整块。
+   box-sizing 必须显式指定 —— style.css 没有全局 border-box，
+   带 padding 的块会按 content-box 撑出去，文字右侧就被裁掉了。 */
+.ss-env,
+.ss-env * {
+    box-sizing: border-box;
+}
+
+.ss-env-body {
+    max-height: 40vh;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 0 8px 8px;
+    border-top: 1px solid var(--border);
+}
+
+.ss-env-line {
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    font-size: 12px;
+    line-height: 1.6;
+    padding: 4px 0 0;
+}
+
+.ss-env-line strong {
+    font-weight: 600;
+    color: var(--text);
+}
+
+.ss-env-line .ss-env-val {
+    color: var(--text-dim);
+    word-break: break-all;
+}
+
+.ss-dot {
+    flex: 0 0 auto;
+    width: 7px;
+    height: 7px;
+    margin-top: 5px;
+    border-radius: 50%;
+    background: var(--text-dim);
+}
+
+.ss-dot.ok { background: #3fb950; }
+.ss-dot.bad { background: #e5534b; }
+.ss-dot.warn { background: #d29922; }
+.ss-dot.wait { background: var(--text-dim); }
+
+.ss-env-warn {
+    margin-top: 8px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid rgba(210, 153, 34, 0.4);
+    background: rgba(210, 153, 34, 0.08);
+    font-size: 12px;
+    line-height: 1.7;
+}
+
+.ss-env-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 8px;
+}
+
+/* ---------------- 目录区（对齐相似图查找的目录表） ---------------- */
+
+.ss-directory {
+    flex: 0 0 auto;
+    padding: 6px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-panel);
+}
+
+.ss-directory .ss-block-head {
+    margin-bottom: 4px;
+}
+
+.ss-table-wrap {
+    /* 纵向滚动与表头共享容器，列不会错位；表头 sticky 在容器顶部 */
+    overflow: auto;
+    max-height: 190px;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    scrollbar-gutter: stable;
+}
+
+.ss-table-head,
+.ss-folder-row {
+    display: grid;
+    /* 列序：文件夹图标 · 路径(可伸缩) · 精度 · 数量 · 启用 · 操作 · 拖动把手
+       启用开关与把手都放行尾：路径最需要宽度，这两个是低频操作，不该抢最前面的位置 */
+    grid-template-columns: 20px minmax(0, 1fr) 50px 34px 30px 42px 14px;
+    gap: 3px;
+    align-items: center;
+    min-width: 0;
+    padding: 1px 5px;
+    box-sizing: border-box;
+}
+
+.ss-table-head {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    min-height: 24px;
+    font-size: 12px;
+    color: var(--text-dim);
+    background: var(--bg-input);
+    border-bottom: 1px solid var(--border);
+}
+
+.ss-table-head span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ss-col-on { text-align: center; }
+.ss-col-icon { text-align: center; }
+.ss-col-path { text-align: left; }
+.ss-col-budget { text-align: center; }
+.ss-col-num { text-align: right; }
+.ss-col-act { text-align: center; }
+.ss-col-grip { text-align: center; }
+
+.ss-folders {
+    /* 滚动交给 .ss-table-wrap，这里不再单独限制高度 */
+    min-width: 0;
+}
+
+.ss-folder-row {
+    min-height: 24px;
+    font-size: 12px;
+}
+
+/* 隔行浅底 + hover 高亮：与相似图查找的目录表一致，长列表更好扫读 */
+.ss-folder-row:nth-child(even) {
+    background: var(--bg-input);
+}
+
+.ss-folder-row:hover {
+    background: var(--accent-soft);
+}
+
+.ss-folder-row input[type="checkbox"] {
+    width: 13px;
+    height: 13px;
+    margin: 0 auto;
+    display: block;
+    accent-color: var(--accent);
+    cursor: pointer;
+}
+
+/* 行首文件夹图标：无边框无内边距，只留图标本身（与 sf-dir-pick 同款） */
+.ss-dir-pick.btn {
+    width: 20px;
+    min-width: 20px;
+    min-height: 20px;
+    padding: 0;
+    margin: 0;
+    justify-self: start;
+    font-size: 14px;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: transparent;
+    border-color: transparent;
+}
+
+.ss-dir-pick.btn:hover {
+    background: var(--hover-overlay, rgba(255, 255, 255, 0.08));
+    border-color: transparent;
+}
+
+/* 路径常驻输入框：平时不画边框，聚焦才亮，看起来仍像一行文本但可直接改 */
+input.ss-path-input {
+    width: 100%;
+    min-width: 0;
+    padding: 1px 3px;
+    font-family: inherit;
+    font-size: 11.5px;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    color: var(--text);
+    background: transparent;
+    text-overflow: ellipsis;
+}
+
+/* 选择器带上 input[...]：style.css 里的 input[type="text"] 也定义了边框，
+   只用类选择器会被它压住，路径框就变成一排小方块，跟相似图查找的目录表不像 */
+input.ss-path-input:hover {
+    border-color: var(--border);
+}
+
+input.ss-path-input:focus {
+    outline: none;
+    border-color: var(--accent, #0d6efd);
+    background: var(--bg-input);
+}
+
+input.ss-path-input::placeholder {
+    color: var(--text-dim);
+    opacity: 0.7;
+}
+
+.ss-folder-num {
+    text-align: right;
+    font-size: 11px;
+    color: var(--text-dim);
+    font-variant-numeric: tabular-nums;
+}
+
+/* 每个目录的精度档位：切换只重建这一行，不牵动其它目录 */
+.ss-folder-budget {
+    width: 100%;
+    min-width: 0;
+    padding: 1px 2px;
+    font-size: 11px;
+    text-align: center;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    background: var(--bg-input);
+    color: var(--text-dim);
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+}
+
+.ss-folder-budget:hover {
+    color: var(--text);
+    border-color: var(--text-dim);
+}
+
+.ss-folder-bad {
+    color: #d29922;
+}
+
+.ss-folder-actions {
+    display: flex;
+    gap: 1px;
+    justify-content: flex-end;
+}
+
+/* 目录行里的图标按钮要更小：两枚并排在 42px 列里，按钮大了会顶出去 */
+.ss-folder-actions .ss-icon-btn {
+    width: 19px;
+    height: 19px;
+    font-size: 11px;
+}
+
+/* 表头下方的「+ 添加目录」：直接插一行空行，不走系统对话框（与 sf-add-row 同款） */
+.ss-add-row.btn {
+    display: block;
+    width: 100%;
+    margin-top: 4px;
+    padding: 2px 6px;
+    font-size: 12px;
+    text-align: center;
+}
+
+.ss-root-empty {
+    font-size: 12px;
+    color: var(--text-dim);
+    padding: 14px 10px;
+    text-align: center;
+    line-height: 1.6;
+}
+
+.ss-directory-help {
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: 14px;
+    row-gap: 2px;
+}
+
+.ss-directory-help span {
+    white-space: normal;
+}
+
+/* ---------------- 目录拖动排序 ----------------
+   与「相似图查找」同一套交互：默认整行不可拖（否则路径输入框里选不了文字），
+   只有按住 ⋮⋮ 时该行才临时可拖 */
+
+.ss-drag-handle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    min-width: 14px;
+    align-self: stretch;
+    min-height: 20px;
+    font-size: 11px;
+    line-height: 1;
+    letter-spacing: -1px;
+    color: var(--text-dim);
+    opacity: 0.55;
+    cursor: grab;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+.ss-folder-row:hover .ss-drag-handle {
+    opacity: 1;
+    color: var(--accent);
+}
+
+.ss-drag-handle:active,
+.ss-folder-row.ss-dragging .ss-drag-handle {
+    cursor: grabbing;
+    opacity: 1;
+}
+
+.ss-folder-row.ss-dragging {
+    opacity: 0.4;
+}
+
+/* 插入位置提示：贴着目标行的上/下沿画一条线 */
+.ss-folder-row.ss-drop-before {
+    box-shadow: inset 0 2px 0 var(--accent);
+}
+
+.ss-folder-row.ss-drop-after {
+    box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.ss-icon-btn {
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    background: none;
+    color: var(--text-dim);
+    cursor: pointer;
+    font-size: 13px;
+    line-height: 1;
+}
+
+.ss-icon-btn:hover {
+    background: var(--bg-input);
+    border-color: var(--border);
+    color: var(--text);
+}
+
+.ss-icon-btn.danger:hover {
+    color: #e5534b;
+    border-color: rgba(229, 83, 75, 0.5);
+}
+
+/* ---------------- 参数行 ---------------- */
+
+.ss-field {
+    display: grid;
+    grid-template-columns: 68px 1fr 62px;
+    gap: 6px;
+    align-items: center;
+    margin-bottom: 7px;
+    font-size: 12px;
+}
+
+.ss-field label {
+    color: var(--text-dim);
+}
+
+.ss-field input[type="range"] {
+    width: 100%;
+    min-width: 0;
+}
+
+.ss-field input[type="number"] {
+    width: 100%;
+    padding: 2px 4px;
+    text-align: right;
+    font-size: 12px;
+}
+
+/* 下拉框单独占一行：三列网格里放不下，标签后面整段留给控件 */
+.ss-field-select {
+    grid-template-columns: 68px 1fr;
+}
+
+.ss-field select {
+    width: 100%;
+    min-width: 0;
+    padding: 2px 4px;
+    font-size: 12px;
+}
+
+/* 自定义任务名 / 分类标签：单行文本输入，外观与下拉一致 */
+.ss-task-custom,
+.ss-text-input {
+    width: 100%;
+    min-width: 0;
+    margin: 2px 0 0;
+    padding: 3px 6px;
+    font-size: 12px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--bg-input);
+    color: var(--text);
+}
+
+.ss-task-custom:focus,
+.ss-text-input:focus {
+    outline: none;
+    border-color: var(--accent, #0d6efd);
+}
+
+.ss-field-check {
+    grid-template-columns: 1fr;
+    margin-top: 10px;
+}
+
+.ss-check-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+/* ---------------- 右栏 ---------------- */
+
+.ss-content {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+}
+
+.ss-toolbar {
+    flex: 0 0 auto;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+}
+
+.ss-query-wrap {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+/* 搜索框：输入框与查询图槽共用一层边框，视觉上就是一个"带附件的输入框" */
+.ss-query-box {
+    flex: 1 1 260px;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    padding: 3px 5px 3px 4px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg-input);
+}
+
+.ss-query-box:focus-within {
+    border-color: var(--accent, #0d6efd);
+}
+
+/* 查询图槽：空着是图片图标，选好图就在同一格里换成缩略图，右上角 ✕ 清除。
+   只保留一个图像显示位置，不再并排"按钮 + 缩略图"两个控件 */
+.ss-img-slot {
+    position: relative;
+    flex: 0 0 auto;
+    width: 24px;
+    height: 24px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 4px;
+    color: var(--text-dim);
+    cursor: pointer;
+}
+
+.ss-img-slot:hover {
+    color: var(--text);
+    background: var(--bg-panel);
+}
+
+.ss-img-slot:focus-visible {
+    outline: 1px solid var(--accent, #0d6efd);
+    outline-offset: 1px;
+}
+
+/* 有图时略微加宽、提高，缩略图才看得出内容，而不是和图标一样大 */
+.ss-img-slot.has-img {
+    width: 30px;
+    height: 26px;
+    color: var(--text);
+}
+
+.ss-img-icon {
+    display: inline-flex;
+}
+
+/* display:inline-flex 会盖掉 [hidden] 的 UA 样式，这里显式补回来 */
+.ss-img-icon[hidden] {
+    display: none;
+}
+
+.ss-img-thumb {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    overflow: hidden;
+    border: 1px solid var(--accent, #0d6efd);
+    border-radius: 4px;
+    background: var(--bg-input);
+    cursor: pointer;
+}
+
+.ss-img-thumb[hidden] {
+    display: none;
+}
+
+/* 缩略图角上的清除钮：13px，压在缩略图右上角，不遮住画面主体 */
+.ss-img-clear {
+    position: absolute;
+    top: -2px;
+    right: -2px;
+    width: 13px;
+    height: 13px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 8px;
+    line-height: 1;
+    border: 1px solid var(--border);
+    border-radius: 50%;
+    background: var(--bg-panel);
+    color: var(--text-dim);
+    cursor: pointer;
+}
+
+.ss-img-clear:hover {
+    color: var(--danger, #dc3545);
+    border-color: var(--danger, #dc3545);
+}
+
+.ss-img-clear[hidden] {
+    display: none;
+}
+
+/* 输入框本体：边框交给外层 .ss-query-box，聚焦态也由 :focus-within 负责。
+   选择器要带 .ss-query-box，否则 global 的 input[type="text"]（特异度更高）
+   会把边框和背景加回来，出现双层边框 */
+.ss-query-box > .ss-query {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+    padding: 6px 4px;
+    font-size: 13px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--text);
+}
+
+.ss-query-box > .ss-query:focus {
+    outline: none;
+    border-color: transparent;
+}
+
+.ss-search-btn {
+    flex: 0 0 auto;
+    padding: 7px 18px;
+}
+
+/* 聚类 / 分类与搜索同一行，按钮高度对齐搜索按钮 */
+.ss-query-wrap > .btn.compact {
+    flex: 0 0 auto;
+    padding: 6px 12px;
+}
+
+.ss-toolbar-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 6px;
+}
+
+.ss-summary {
+    flex: 1 1 auto;
+    font-size: 12px;
+    color: var(--text-dim);
+}
+
+/* ---------------- 进度 ---------------- */
+
+.ss-progress {
+    flex: 0 0 auto;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+}
+
+.ss-progress-bar {
+    height: 4px;
+    border-radius: 2px;
+    background: var(--bg-input);
+    overflow: hidden;
+}
+
+.ss-progress-fill {
+    height: 100%;
+    width: 0;
+    background: var(--accent, #0d6efd);
+    transition: width 0.15s ease;
+}
+
+.ss-progress-text {
+    margin-top: 5px;
+    font-size: 11px;
+    color: var(--text-dim);
+}
+
+.ss-progress-cur {
+    margin-top: 2px;
+    font-size: 11px;
+    color: var(--text-dim);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* ---------------- 结果 ---------------- */
+
+.ss-results {
+    flex: 1 1 auto;
+    /* min-height:0 是关键：flex 子项默认 min-height:auto，网格内容会把结果区
+       顶到超出窗口高度，右栏就只剩上面一小块可见。加上它才是"区域内滚动"。 */
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    /* grid-auto-rows:max-content 是第二个关键：行高用 auto 时，卡片里 aspect-ratio
+       缩略图的高度不参与行尺寸计算，行只按文字算（约 74px），229px 高的卡片就压到
+       下一行上去、互相重叠。显式 max-content 让行高按卡片的真实高度铺开。 */
+    grid-auto-rows: max-content;
+    gap: 10px;
+    padding: 12px;
+    align-content: start;
+    align-items: start;
+}
+
+.ss-card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+    background: var(--bg-panel);
+    cursor: pointer;
+    transition: border-color 0.12s ease, transform 0.12s ease;
+}
+
+.ss-card:hover {
+    border-color: var(--accent, #0d6efd);
+    transform: translateY(-1px);
+}
+
+/* 文本命中卡片跨两列：一句话截成 150px 宽就没法读了 */
+.ss-card-text {
+    grid-column: span 2;
+}
+
+.ss-card-thumb {
+    display: block;
+    width: 100%;
+    aspect-ratio: 1 / 1;
+    object-fit: cover;
+    background: var(--bg-input);
+}
+
+.ss-card-thumb-empty {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 6px;
+    font-size: 10px;
+    line-height: 1.4;
+    color: var(--text-dim);
+    word-break: break-all;
+    text-align: center;
+}
+
+/* 文档卡片头：扩展名标签 + 文件名 + 分数，一行排开，把纵向空间全留给正文 */
+.ss-card-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    padding: 6px 8px 0;
+}
+
+.ss-ext {
+    flex: 0 0 auto;
+    padding: 0 5px;
+    border-radius: 3px;
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.4px;
+    color: var(--accent, #0d6efd);
+    background: var(--accent-soft, rgba(13, 110, 253, 0.16));
+}
+
+.ss-card-score-static {
+    flex: 0 0 auto;
+    margin-left: auto;
+    font-size: 11px;
+    color: var(--text-dim);
+    font-variant-numeric: tabular-nums;
+}
+
+.ss-card-snippet {
+    margin: 5px 8px 0;
+    padding: 5px 8px;
+    border-left: 2px solid var(--accent, #0d6efd);
+    border-radius: 3px;
+    background: var(--bg-input);
+    font-size: 10px;
+    line-height: 1.55;
+    color: var(--text-dim);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    word-break: break-word;
+}
+
+/* 文档命中：原文是主角，给到五行；再长就看 tooltip */
+.ss-card-snippet.prominent {
+    margin-top: 6px;
+    font-size: 11.5px;
+    line-height: 1.6;
+    color: var(--text);
+    -webkit-line-clamp: 5;
+}
+
+/* 图片卡片里的 caption：排在 meta 之后当卡片最后一块，补一点下边距 */
+.ss-card-meta + .ss-card-snippet {
+    margin-bottom: 8px;
+}
+
+/* 同一文件的其它命中段 */
+.ss-hits {
+    padding: 6px 8px 0;
+}
+
+.ss-hits-toggle {
+    display: block;
+    width: 100%;
+    padding: 3px 6px;
+    border: 1px dashed var(--border);
+    border-radius: 3px;
+    background: none;
+    color: var(--text-dim);
+    font-size: 10px;
+    text-align: left;
+    cursor: pointer;
+}
+
+.ss-hits-toggle:hover {
+    color: var(--text);
+    border-color: var(--text-dim);
+}
+
+.ss-hits-list {
+    margin-top: 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    max-height: 200px;
+    overflow-y: auto;
+}
+
+.ss-hit {
+    display: grid;
+    grid-template-columns: 66px 34px minmax(0, 1fr);
+    gap: 4px;
+    align-items: baseline;
+    padding: 3px 5px;
+    border-radius: 3px;
+    background: var(--bg-input);
+    font-size: 10px;
+}
+
+.ss-hit-pos {
+    color: var(--text-dim);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.ss-hit-score {
+    color: var(--accent, #0d6efd);
+    font-variant-numeric: tabular-nums;
+}
+
+.ss-hit-text {
+    color: var(--text-dim);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    word-break: break-word;
+}
+
+.ss-card-score {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    padding: 1px 6px;
+    border-radius: 10px;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    color: #fff;
+    background: rgba(0, 0, 0, 0.62);
+    backdrop-filter: blur(2px);
+}
+
+.ss-card-meta {
+    padding: 5px 8px 6px;
+    min-width: 0;
+}
+
+.ss-card-name {
+    font-size: 11px;
+    line-height: 1.4;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ss-card-path {
+    margin-top: 1px;
+    font-size: 10px;
+    color: var(--text-dim);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    direction: rtl;
+    text-align: left;
+}
+
+/* ---------------- 聚类视图 ---------------- */
+
+/* 聚类是分块的，不走网格：整块占满一行，块内再网格排成员 */
+.ss-results-cluster {
+    display: block;
+}
+
+.ss-cluster {
+    margin-bottom: 10px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg-panel);
+    overflow: hidden;
+}
+
+.ss-cluster-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 7px 10px;
+    border: 0;
+    background: var(--bg-input);
+    color: var(--text);
+    font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+}
+
+.ss-cluster-head:hover {
+    background: var(--hover-bg, #2a313a);
+}
+
+.ss-cluster-caret {
+    flex: 0 0 10px;
+    color: var(--text-dim);
+}
+
+.ss-cluster-title {
+    font-weight: 600;
+}
+
+.ss-cluster-meta {
+    margin-left: auto;
+    font-size: 11px;
+    color: var(--text-dim);
+    font-variant-numeric: tabular-nums;
+}
+
+.ss-cluster-body {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+    /* 同 .ss-results：缩略图用 aspect-ratio 时不显式给 max-content 会让成员格子互相压住 */
+    grid-auto-rows: max-content;
+    gap: 6px;
+    padding: 8px;
+}
+
+/* 文本簇的成员是一段段文字，格子得宽一点 */
+.ss-cluster-body.ss-cluster-body-text {
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+}
+
+.ss-cluster-item {
+    position: relative;
+    border-radius: 5px;
+    overflow: hidden;
+    background: var(--bg-input);
+    cursor: pointer;
+}
+
+.ss-cluster-item:hover {
+    outline: 1px solid var(--accent, #0d6efd);
+}
+
+.ss-cluster-thumb {
+    display: block;
+    width: 100%;
+    aspect-ratio: 1 / 1;
+    object-fit: cover;
+}
+
+.ss-cluster-thumb-empty {
+    aspect-ratio: 1 / 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 4px;
+    font-size: 10px;
+    color: var(--text-dim);
+    text-align: center;
+    word-break: break-all;
+}
+
+.ss-cluster-text {
+    padding: 6px 7px;
+}
+
+.ss-cluster-snip {
+    font-size: 10.5px;
+    line-height: 1.5;
+    color: var(--text-dim);
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    word-break: break-word;
+}
+
+.ss-cluster-path {
+    margin-top: 3px;
+    font-size: 10px;
+    color: var(--text-dim);
+    opacity: 0.75;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ss-cluster-more {
+    grid-column: 1 / -1;
+    padding: 2px 0;
+    font-size: 10px;
+    color: var(--text-dim);
+}
+
+.ss-empty {
+    grid-column: 1 / -1;
+    margin: 40px auto;
+    max-width: 440px;
+    text-align: center;
+    font-size: 13px;
+    line-height: 1.7;
+    color: var(--text-dim);
+    white-space: pre-line;
+}
+
+/* 拖拽入窗口时的提示 */
+.ss-app.ss-dragging .ss-results {
+    outline: 2px dashed var(--accent, #0d6efd);
+    outline-offset: -6px;
+}
+
+/* ---------------- 提示条 ---------------- */
+
+.ss-toast {
+    position: fixed;
+    left: 50%;
+    bottom: 24px;
+    transform: translateX(-50%) translateY(12px);
+    max-width: 70%;
+    padding: 8px 16px;
+    border-radius: 6px;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--text);
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.18s ease, transform 0.18s ease;
+    z-index: 100;
+}
+
+.ss-toast.show {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+}
+
+.ss-toast.error {
+    border-color: rgba(229, 83, 75, 0.6);
+}

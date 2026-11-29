@@ -388,6 +388,13 @@
                     </div>
 
                     <div class="panel">
+                        <div class="markdown" data-i18n="extra_tools.semantic_search_help">用文字描述或一张图检索图像内容，不要求文件名或标签一致。需要 LM Studio 提供的 llama.cpp 运行时与 EmbeddingGemma 2 模型；向量缓存在本地，可增量更新、按目录删除。</div>
+                        <div class="row" style="margin-top:8px">
+                            <button id="btn_open_semantic_search" class="btn" data-i18n="extra_tools.open_semantic_search">语义搜索</button>
+                        </div>
+                    </div>
+
+                    <div class="panel">
                         <div class="markdown" data-i18n="extra_tools.image_resize_help">缩放或裁剪当前选中的图像；宽高按 64 像素步进，默认保持纵横比，支持多种重采样算法。</div>
                         <div class="row" style="margin-top:8px">
                             <button id="btn_open_image_tool" class="btn" data-i18n="extra_tools.open_image_tool">图像分辨率调整</button>

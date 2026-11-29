@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>语义搜索</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="css/style.css">
+    <link rel="stylesheet" href="css/semantic_search.css">
+</head>
+<body>
+<div class="ss-app">
+    <div class="ss-main">
+        <!-- 左侧：环境、缓存目录、检索设置 -->
+        <aside class="ss-side">
+            <!-- 环境状态：默认压成一行摘要，点“详情”才展开。
+                 缺东西时自动展开，直接把下载入口摆出来，不用用户再点一次 -->
+            <section class="ss-env" id="ss_env">
+                <div class="ss-env-head">
+                    <span class="ss-dot wait" id="ss_env_dot"></span>
+                    <span class="ss-env-summary" id="ss_env_summary">正在检测…</span>
+                    <button class="ss-env-link" id="ss_env_toggle" hidden>详情</button>
+                    <button class="ss-icon-btn" id="ss_env_recheck" title="重新检测 LM Studio、运行时与模型">↻</button>
+                </div>
+                <div class="ss-env-body" id="ss_env_body" hidden>
+                    <div class="ss-env-line"><span class="ss-dot wait"></span><span>正在检测…</span></div>
+                </div>
+            </section>
+
+            <!-- 缓存目录：样式与相似图查找的目录表一致（表头与行同一滚动容器、行首 📁、路径常驻输入框） -->
+            <section class="ss-directory">
+                <div class="ss-block-head">
+                    <span>缓存目录</span>
+                </div>
+                <div class="ss-table-wrap">
+                    <div class="ss-table-head" aria-hidden="true">
+                        <span class="ss-col-icon"></span>
+                        <span class="ss-col-path">目录</span>
+                        <span class="ss-col-budget" title="这个目录的编码精度">精度</span>
+                        <span class="ss-col-num" title="图片张数 + 文档个数">数量</span>
+                        <span class="ss-col-on" title="勾选的目录参与检索">启用</span>
+                        <span class="ss-col-act"></span>
+                        <span class="ss-col-grip" title="按住 ⋮⋮ 拖动可调整顺序"></span>
+                    </div>
+                    <div class="ss-folders" id="ss_folders">
+                        <div class="ss-root-empty">还没有目录：点下面的「+ 添加目录」新增一行，路径可直接输入，也可点行首 📁 选择。</div>
+                    </div>
+                </div>
+                <button class="btn compact ss-add-row" id="ss_add_row"
+                        title="新增一行，路径可直接输入，也可点行首 📁 选择">+ 添加目录</button>
+                <div class="ss-hint ss-directory-help"
+                     title="换模型、改预处理或换精度会把该目录标记为「需重建」；换目录会删掉旧缓存">
+                    <span>向量按目录独立缓存；换模型或精度会标记「需重建」；拖动 ⋮⋮ 调整顺序，路径回车生效。</span>
+                </div>
+            </section>
+
+            <!-- 检索设置：左栏唯一的滚动区，底部按钮固定 -->
+            <div class="ss-side-scroll">
+                <section class="ss-block">
+                    <div class="ss-block-head"><span>检索设置</span></div>
+
+                    <div class="ss-field">
+                        <label for="ss_topk">结果数量</label>
+                        <input type="range" id="ss_topk_range" min="5" max="200" step="5" value="50">
+                        <input type="number" id="ss_topk" min="5" max="500" step="5" value="50">
+                    </div>
+                    <div class="ss-field">
+                        <label for="ss_th_img">图像阈值</label>
+                        <input type="range" id="ss_th_img_range" min="0" max="0.99" step="0.01" value="0.75">
+                        <input type="number" id="ss_th_img" min="0" max="0.99" step="0.01" value="0.75">
+                    </div>
+                    <div class="ss-field">
+                        <label for="ss_th_txt">文本阈值</label>
+                        <input type="range" id="ss_th_txt_range" min="0" max="0.95" step="0.01" value="0.5">
+                        <input type="number" id="ss_th_txt" min="0" max="0.95" step="0.01" value="0.5">
+                    </div>
+                    <div class="ss-hint" title="以图搜图用图像阈值，文字检索用文本阈值；设为 0 表示不设限，只按相似度取前 N 个">
+                        图像与文本分数分布不同，分开设；图文同时检索按各半融合。0 = 不设限。
+                    </div>
+
+                    <!-- 任务类型：官方 EmbeddingGemma 2 的 7 类文本任务前缀，按两族分组。
+                         检索系 4 类共用同一条文档模板（切换只换查询写法、不用重建），
+                         对称 3 类各自一套前缀（切换需重建）。图像与跨模态查询不受影响 -->
+                    <div class="ss-field ss-field-select">
+                        <label for="ss_task">文本任务</label>
+                        <select id="ss_task" title="官方 7 类任务前缀：检索/问答/事实核查/代码检索共用文档向量；相似度/分类/聚类各自一套。只作用于文本索引"></select>
+                    </div>
+                    <input type="text" id="ss_task_custom" class="ss-task-custom" hidden
+                           placeholder="自定义任务名，例如 search result" autocomplete="off" spellcheck="false">
+                    <div class="ss-hint" id="ss_task_hint"></div>
+
+                    <div class="ss-field">
+                        <label for="ss_cluster_th">聚类阈值</label>
+                        <input type="range" id="ss_cluster_th_range" min="0.5" max="0.98" step="0.01" value="0.82">
+                        <input type="number" id="ss_cluster_th" min="0.5" max="0.98" step="0.01" value="0.82">
+                    </div>
+                    <div class="ss-hint" title="图像按最大的一档精度聚；文本建议把任务切到「聚类」后重建索引">
+                        点右上「聚类」自动分组：越高越细碎，0.82 ≈ 夹角 35° 内算同类。
+                    </div>
+
+                    <!-- 零样本分类：把标签编码成向量，内容按最像的标签归类（不需要训练） -->
+                    <div class="ss-field ss-field-select">
+                        <label for="ss_labels">分类标签</label>
+                        <input type="text" id="ss_labels" class="ss-text-input"
+                               placeholder="猫, 狗, 风景" autocomplete="off" spellcheck="false">
+                    </div>
+                    <div class="ss-hint" title="每个标签编码成一条向量，内容归到最像的标签下，不需要事先标注；标签前缀跟着索引空间走">
+                        点右上「分类」按标签归类，逗号分隔（如「猫, 狗, 风景」），低于阈值的进「未匹配」。
+                    </div>
+
+                    <div class="ss-field ss-field-check">
+                        <label class="ss-check-row">
+                            <input type="checkbox" id="ss_use_caption">
+                            只比对文本索引（caption + 文档）
+                        </label>
+                    </div>
+                    <div class="ss-hint">
+                        勾选后不查图像向量，只在文本片段里找：图片 caption 与 txt / md 等文档都能命中。
+                    </div>
+                </section>
+            </div>
+
+            <div class="ss-side-foot">
+                <button class="btn primary" id="ss_build">编码 / 更新缓存</button>
+                <div class="ss-foot-row">
+                    <button class="btn compact" id="ss_clear_text" title="只清文本向量缓存，图像缓存不受影响">清空文本缓存</button>
+                    <span class="ss-foot-info" id="ss_text_stats"></span>
+                </div>
+            </div>
+        </aside>
+
+        <!-- 右侧：检索与结果 -->
+        <section class="ss-content">
+            <div class="ss-toolbar">
+                <!-- 搜索行：输入框内嵌查询图槽（没图是图标，有图是缩略图 + ✕），
+                     搜索 / 聚类 / 分类 同一行。图文都有值时自动融合检索 -->
+                <div class="ss-query-wrap">
+                    <div class="ss-query-box">
+                        <div class="ss-img-slot" id="ss_img_slot" tabindex="0" aria-label="查询图"
+                             title="选一张图片参与检索；已有图时点击可更换">
+                            <span class="ss-img-icon" id="ss_img_icon" aria-hidden="true">
+                                <svg viewBox="0 0 16 16" width="15" height="15" fill="none"
+                                     stroke="currentColor" stroke-width="1.4"
+                                     stroke-linecap="round" stroke-linejoin="round">
+                                    <rect x="1.8" y="2.8" width="12.4" height="10.4" rx="1.8"></rect>
+                                    <circle cx="5.7" cy="6.4" r="1.1" fill="currentColor" stroke="none"></circle>
+                                    <path d="M2.2 11.4 6 8.4l2.3 2 1.8-1.3 3.7 2.3"></path>
+                                </svg>
+                            </span>
+                            <img class="ss-img-thumb" id="ss_img_thumb" alt="" hidden>
+                            <button type="button" class="ss-img-clear" id="ss_img_clear"
+                                    title="清除查询图" hidden>✕</button>
+                        </div>
+                        <input type="text" id="ss_query" class="ss-query"
+                               placeholder="输入描述或点左侧图标选一张图；两者都有时合并检索" autocomplete="off">
+                    </div>
+                    <button class="btn primary ss-search-btn" id="ss_search" title="回车也可搜索">搜索</button>
+                    <button class="btn compact" id="ss_cluster"
+                            title="不用输入查询，按相似度把已编码的内容自动分组">聚类</button>
+                    <button class="btn compact" id="ss_classify"
+                            title="按左栏「分类标签」给内容分组（零样本分类）">分类</button>
+                </div>
+                <div class="ss-toolbar-row">
+                    <span class="ss-summary" id="ss_summary">尚未检索</span>
+                </div>
+            </div>
+
+            <div class="ss-progress" id="ss_progress" hidden>
+                <div class="ss-progress-bar"><div class="ss-progress-fill" id="ss_progress_fill"></div></div>
+                <div class="ss-progress-text" id="ss_progress_text"></div>
+                <div class="ss-progress-cur" id="ss_progress_cur" hidden></div>
+            </div>
+
+            <div class="ss-results" id="ss_results">
+                <div class="ss-empty">添加目录并编码后，即可在这里检索。</div>
+            </div>
+        </section>
+    </div>
+
+    <div class="ss-toast" id="ss_toast"></div>
+</div>
+
+<script src="js/neutralino.js"></script>
+<script type="module" src="js/semantic_search_main.js"></script>
+</body>
+</html>
