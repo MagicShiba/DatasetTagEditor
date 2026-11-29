@@ -8,7 +8,14 @@
     <link rel="stylesheet" href="css/style.css">
     <link rel="stylesheet" href="css/semantic_search.css">
 </head>
-<body>
+<body class="app-frame">
+<div class="app-window">
+    <div id="app_window_header" class="app-window-header">
+        <span class="app-window-title" data-i18n="extra_tools.semantic_search_title">语义搜索</span>
+        <button id="app_window_min" class="app-window-min" data-i18n-title="window.minimize" title="最小化">−</button>
+        <button id="app_window_close" class="app-window-close" data-i18n-title="common.close" title="关闭">✕</button>
+    </div>
+    <div class="app-window-body">
 <div class="ss-app">
     <div class="ss-main">
         <!-- 左侧：环境、缓存目录、检索设置 -->
@@ -18,127 +25,141 @@
             <section class="ss-env" id="ss_env">
                 <div class="ss-env-head">
                     <span class="ss-dot wait" id="ss_env_dot"></span>
-                    <span class="ss-env-summary" id="ss_env_summary">正在检测…</span>
-                    <button class="ss-env-link" id="ss_env_toggle" hidden>详情</button>
-                    <button class="ss-icon-btn" id="ss_env_recheck" title="重新检测 LM Studio、运行时与模型">↻</button>
+                    <span class="ss-env-summary" id="ss_env_summary" data-i18n="semantic.env_checking">正在检测…</span>
+                    <button class="ss-env-link" id="ss_env_toggle" data-i18n="semantic.env_details" hidden>详情</button>
+                    <button class="ss-icon-btn" id="ss_env_recheck" data-i18n-title="semantic.env_recheck_title"
+                            title="重新检测 LM Studio、运行时与模型">↻</button>
                 </div>
                 <div class="ss-env-body" id="ss_env_body" hidden>
-                    <div class="ss-env-line"><span class="ss-dot wait"></span><span>正在检测…</span></div>
+                    <div class="ss-env-line"><span class="ss-dot wait"></span><span data-i18n="semantic.env_checking">正在检测…</span></div>
                 </div>
             </section>
 
             <!-- 缓存目录：样式与相似图查找的目录表一致（表头与行同一滚动容器、行首 📁、路径常驻输入框） -->
             <section class="ss-directory">
                 <div class="ss-block-head">
-                    <span>缓存目录</span>
+                    <span data-i18n="semantic.section_folders">缓存目录</span>
                 </div>
                 <div class="ss-table-wrap">
                     <div class="ss-table-head" aria-hidden="true">
                         <span class="ss-col-icon"></span>
-                        <span class="ss-col-path">目录</span>
-                        <span class="ss-col-budget" title="这个目录的编码精度">精度</span>
-                        <span class="ss-col-num" title="图片张数 + 文档个数">数量</span>
-                        <span class="ss-col-on" title="勾选的目录参与检索">启用</span>
+                        <span class="ss-col-path" data-i18n="semantic.col_dir">目录</span>
+                        <span class="ss-col-budget" data-i18n="semantic.col_budget" data-i18n-title="semantic.budget_title" title="这个目录的编码精度">精度</span>
+                        <span class="ss-col-num" data-i18n="semantic.col_count" data-i18n-title="semantic.col_count_title" title="图片张数 + 文档个数">数量</span>
+                        <span class="ss-col-on" data-i18n="semantic.col_on" data-i18n-title="semantic.enabled_title" title="勾选的目录参与检索">启用</span>
                         <span class="ss-col-act"></span>
-                        <span class="ss-col-grip" title="按住 ⋮⋮ 拖动可调整顺序"></span>
+                        <span class="ss-col-grip" data-i18n-title="semantic.grip_title" title="按住 ⋮⋮ 拖动可调整顺序"></span>
                     </div>
                     <div class="ss-folders" id="ss_folders">
-                        <div class="ss-root-empty">还没有目录：点下面的「+ 添加目录」新增一行，路径可直接输入，也可点行首 📁 选择。</div>
+                        <div class="ss-root-empty" data-i18n="semantic.empty_folders">还没有目录：点下面的「+ 添加目录」新增一行，路径可直接输入，也可点行首 📁 选择。</div>
                     </div>
                 </div>
-                <button class="btn compact ss-add-row" id="ss_add_row"
+                <button class="btn compact ss-add-row" id="ss_add_row" data-i18n="semantic.add_row"
+                        data-i18n-title="semantic.add_row_title"
                         title="新增一行，路径可直接输入，也可点行首 📁 选择">+ 添加目录</button>
-                <div class="ss-hint ss-directory-help"
+                <div class="ss-hint ss-directory-help" data-i18n-title="semantic.help_dirs_title"
                      title="换模型、改预处理或换精度会把该目录标记为「需重建」；换目录会删掉旧缓存">
-                    <span>向量按目录独立缓存；换模型或精度会标记「需重建」；拖动 ⋮⋮ 调整顺序，路径回车生效。</span>
+                    <span data-i18n="semantic.help_dirs">按目录独立缓存；换模型或精度需重建；⋮⋮ 可拖动排序。</span>
                 </div>
             </section>
 
             <!-- 检索设置：左栏唯一的滚动区，底部按钮固定 -->
             <div class="ss-side-scroll">
                 <section class="ss-block">
-                    <div class="ss-block-head"><span>检索设置</span></div>
+                    <div class="ss-block-head">
+                        <span data-i18n="semantic.section_settings">检索设置</span>
+                        <!-- 只管数值项：任务类型会换掉文本索引空间，分类标签是用户敲的内容 -->
+                        <button class="ss-head-link" id="ss_reset" data-i18n="semantic.reset_defaults"
+                                data-i18n-title="semantic.reset_defaults_title"
+                                title="把结果数量、三个阈值、切片长度、聚类阈值恢复为默认值；任务类型与分类标签保持不变">还原默认值</button>
+                    </div>
 
                     <div class="ss-field">
-                        <label for="ss_topk">结果数量</label>
+                        <label for="ss_topk" data-i18n="semantic.topk">结果数量</label>
                         <input type="range" id="ss_topk_range" min="5" max="200" step="5" value="50">
                         <input type="number" id="ss_topk" min="5" max="500" step="5" value="50">
                     </div>
                     <div class="ss-field">
-                        <label for="ss_th_img">图 → 图阈值</label>
+                        <label for="ss_th_img" data-i18n="semantic.th_img">图 → 图阈值</label>
                         <input type="range" id="ss_th_img_range" min="0" max="0.99" step="0.01" value="0.8">
                         <input type="number" id="ss_th_img" min="0" max="0.99" step="0.01" value="0.8">
                     </div>
                     <div class="ss-field">
-                        <label for="ss_th_txtimg">文 → 图阈值</label>
+                        <label for="ss_th_txtimg" data-i18n="semantic.th_txtimg">文 → 图阈值</label>
                         <input type="range" id="ss_th_txtimg_range" min="0" max="0.99" step="0.01" value="0.7">
                         <input type="number" id="ss_th_txtimg" min="0" max="0.99" step="0.01" value="0.7">
                     </div>
                     <div class="ss-field">
-                        <label for="ss_th_txt">文 → 文阈值</label>
+                        <label for="ss_th_txt" data-i18n="semantic.th_txt">文 → 文阈值</label>
                         <input type="range" id="ss_th_txt_range" min="0" max="0.99" step="0.01" value="0.9">
                         <input type="number" id="ss_th_txt" min="0" max="0.99" step="0.01" value="0.9">
                     </div>
-                    <div class="ss-hint" title="三种检索各用一个阈值；设为 0 表示不设限，只按相似度取前 N 个；图文同搜按各半融合">
-                        图找图 / 文找图 / 文找文各用各的阈值；0 = 不设限。
+                    <div class="ss-hint" data-i18n-title="semantic.hint_threshold_title"
+                         title="三种检索各用一个阈值；设为 0 表示不设限，只按相似度取前 N 个；图文同搜按各半融合">
+                        <span data-i18n="semantic.hint_threshold">三种检索各用各的阈值；0 = 不设限。</span>
                     </div>
 
                     <div class="ss-field">
-                        <label for="ss_rag_len">RAG 长度</label>
+                        <label for="ss_rag_len" data-i18n="semantic.rag_len">RAG 长度</label>
                         <input type="range" id="ss_rag_len_range" min="256" max="4096" step="128" value="1024">
                         <input type="number" id="ss_rag_len" min="256" max="4096" step="64" value="1024">
                     </div>
-                    <div class="ss-hint" title="文档切片的目标字符数。改动后点「编码 / 更新缓存」重建文本索引">
-                        文档切片长度（字符）；改后需重建文本缓存。
+                    <div class="ss-hint" data-i18n-title="semantic.hint_rag_title"
+                         title="文档切片的目标字符数。改动后点「编码 / 更新缓存」重建文本索引">
+                        <span data-i18n="semantic.hint_rag">切片长度（字符）；改后需重建文本缓存。</span>
                     </div>
 
                     <!-- 任务类型：官方 EmbeddingGemma 2 的 7 类文本任务前缀，按两族分组。
                          检索系 4 类共用同一条文档模板（切换只换查询写法、不用重建），
                          对称 3 类各自一套前缀（切换需重建）。图像与跨模态查询不受影响 -->
                     <div class="ss-field ss-field-select">
-                        <label for="ss_task">文本任务</label>
-                        <select id="ss_task" title="官方 7 类任务前缀：检索/问答/事实核查/代码检索共用文档向量；相似度/分类/聚类各自一套。只作用于文本索引"></select>
+                        <label for="ss_task" data-i18n="semantic.task">文本任务</label>
+                        <select id="ss_task" data-i18n-title="semantic.task_select_title"
+                            title="官方 7 类任务前缀：检索/问答/事实核查/代码检索共用文档向量；相似度/分类/聚类各自一套。只作用于文本索引"></select>
                     </div>
                     <input type="text" id="ss_task_custom" class="ss-task-custom" hidden
-                           placeholder="自定义任务名，例如 search result" autocomplete="off" spellcheck="false">
+                           data-i18n-placeholder="semantic.task_custom_ph" placeholder="自定义任务名，例如 search result" autocomplete="off" spellcheck="false">
                     <div class="ss-hint" id="ss_task_hint"></div>
 
                     <div class="ss-field">
-                        <label for="ss_cluster_th">聚类阈值</label>
+                        <label for="ss_cluster_th" data-i18n="semantic.cluster_th">聚类阈值</label>
                         <input type="range" id="ss_cluster_th_range" min="0.5" max="0.98" step="0.01" value="0.82">
                         <input type="number" id="ss_cluster_th" min="0.5" max="0.98" step="0.01" value="0.82">
                     </div>
-                    <div class="ss-hint" title="图像按最大的一档精度聚；文本建议把任务切到「聚类」后重建索引">
-                        点右上「聚类」自动分组：越高越细碎，0.82 ≈ 夹角 35° 内算同类。
+                    <div class="ss-hint" data-i18n-title="semantic.hint_cluster_title"
+                         title="图像按最大的一档精度聚；文本建议把任务切到「聚类」后重建索引">
+                        <span data-i18n="semantic.hint_cluster">越高越细碎，0.82 ≈ 夹角 35° 内算同类。</span>
                     </div>
 
                     <!-- 零样本分类：把标签编码成向量，内容按最像的标签归类（不需要训练） -->
                     <div class="ss-field ss-field-select">
-                        <label for="ss_labels">分类标签</label>
+                        <label for="ss_labels" data-i18n="semantic.labels">分类标签</label>
                         <input type="text" id="ss_labels" class="ss-text-input"
-                               placeholder="猫, 狗, 风景" autocomplete="off" spellcheck="false">
+                               data-i18n-placeholder="semantic.labels_ph" placeholder="猫, 狗, 风景" autocomplete="off" spellcheck="false">
                     </div>
-                    <div class="ss-hint" title="每个标签编码成一条向量，内容归到最像的标签下，不需要事先标注；标签前缀跟着索引空间走">
-                        点右上「分类」按标签归类，逗号分隔（如「猫, 狗, 风景」），低于阈值的进「未匹配」。
+                    <div class="ss-hint" data-i18n-title="semantic.hint_labels_title"
+                         title="每个标签编码成一条向量，内容归到最像的标签下，不需要事先标注；标签前缀跟着索引空间走">
+                        <span data-i18n="semantic.hint_labels">逗号分隔；低于阈值的进「未匹配」。</span>
                     </div>
 
                     <div class="ss-field ss-field-check">
                         <label class="ss-check-row">
                             <input type="checkbox" id="ss_use_caption">
-                            只比对文本索引（caption + 文档）
+                            <span data-i18n="semantic.caption_only">只比对文本索引（caption + 文档）</span>
                         </label>
                     </div>
-                    <div class="ss-hint">
-                        勾选后不查图像向量，只在文本片段里找：图片 caption 与 txt / md 等文档都能命中；
-                        这时用查询图检索也走这里（以图搜文）。
+                    <div class="ss-hint" data-i18n-title="semantic.hint_caption_title"
+                         title="勾选后不查图像向量，只在文本片段里找；这时用查询图检索也走这里（以图搜文）">
+                        <span data-i18n="semantic.hint_caption">只搜文本：图片 caption 与 txt / md 文档。</span>
                     </div>
                 </section>
             </div>
 
             <div class="ss-side-foot">
-                <button class="btn primary" id="ss_build">编码 / 更新缓存</button>
+                <button class="btn primary" id="ss_build" data-i18n="semantic.build">编码 / 更新缓存</button>
                 <div class="ss-foot-row">
-                    <button class="btn compact" id="ss_clear_text" title="只清文本向量缓存，图像缓存不受影响">清空文本缓存</button>
+                    <button class="btn compact" id="ss_clear_text" data-i18n="semantic.clear_text"
+                            data-i18n-title="semantic.clear_text_title" title="只清文本向量缓存，图像缓存不受影响">清空文本缓存</button>
                     <span class="ss-foot-info" id="ss_text_stats"></span>
                 </div>
             </div>
@@ -151,7 +172,8 @@
                      搜索 / 聚类 / 分类 同一行。图文都有值时自动融合检索 -->
                 <div class="ss-query-wrap">
                     <div class="ss-query-box">
-                        <div class="ss-img-slot" id="ss_img_slot" tabindex="0" aria-label="查询图"
+                        <div class="ss-img-slot" id="ss_img_slot" tabindex="0" data-i18n-aria-label="semantic.qimg_aria"
+                             data-i18n-title="semantic.qimg_slot_title" aria-label="查询图"
                              title="选一张图片参与检索；已有图时点击可更换">
                             <span class="ss-img-icon" id="ss_img_icon" aria-hidden="true">
                                 <svg viewBox="0 0 16 16" width="15" height="15" fill="none"
@@ -163,20 +185,24 @@
                                 </svg>
                             </span>
                             <img class="ss-img-thumb" id="ss_img_thumb" alt="" hidden>
-                            <button type="button" class="ss-img-clear" id="ss_img_clear"
+                            <button type="button" class="ss-img-clear" id="ss_img_clear" data-i18n-title="semantic.qimg_clear_title"
                                     title="清除查询图" hidden>✕</button>
                         </div>
                         <input type="text" id="ss_query" class="ss-query"
+                               data-i18n-placeholder="semantic.query_ph"
                                placeholder="输入描述或点左侧图标选一张图；两者都有时合并检索" autocomplete="off">
                     </div>
-                    <button class="btn primary ss-search-btn" id="ss_search" title="回车也可搜索">搜索</button>
-                    <button class="btn compact" id="ss_cluster"
+                    <button class="btn primary ss-search-btn" id="ss_search" data-i18n="semantic.search"
+                            data-i18n-title="semantic.search_title" title="回车也可搜索">搜索</button>
+                    <button class="btn compact" id="ss_cluster" data-i18n="semantic.cluster_btn"
+                            data-i18n-title="semantic.cluster_btn_title"
                             title="不用输入查询，按相似度把已编码的内容自动分组">聚类</button>
-                    <button class="btn compact" id="ss_classify"
+                    <button class="btn compact" id="ss_classify" data-i18n="semantic.classify_btn"
+                            data-i18n-title="semantic.classify_btn_title"
                             title="按左栏「分类标签」给内容分组（零样本分类）">分类</button>
                 </div>
                 <div class="ss-toolbar-row">
-                    <span class="ss-summary" id="ss_summary">尚未检索</span>
+                    <span class="ss-summary" id="ss_summary" data-i18n="semantic.not_searched">尚未检索</span>
                 </div>
             </div>
 
@@ -187,13 +213,19 @@
             </div>
 
             <div class="ss-results" id="ss_results">
-                <div class="ss-empty">添加目录并编码后，即可在这里检索。</div>
+                <div class="ss-empty" data-i18n="semantic.empty_results_area">添加目录并编码后，即可在这里检索。</div>
             </div>
         </section>
     </div>
 
     <div class="ss-toast" id="ss_toast"></div>
 </div>
+    </div>
+</div>
+<div id="app_window_resize_w" class="app-window-resize w" data-i18n-title="window.resize_w" title="拖动调整宽度"></div>
+<div id="app_window_resize_e" class="app-window-resize e" data-i18n-title="window.resize_w" title="拖动调整宽度"></div>
+<div id="app_window_resize_s" class="app-window-resize s" data-i18n-title="window.resize_h" title="拖动调整高度"></div>
+<div id="app_window_resize_se" class="app-window-resize se" data-i18n-title="window.resize_both" title="拖动调整大小"></div>
 
 <script src="js/neutralino.js"></script>
 <script type="module" src="js/semantic_search_main.js"></script>

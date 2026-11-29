@@ -1,9 +1,11 @@
 /* 语义搜索窗口（复用 style.css 的主题变量与 .btn 基础样式） */
 
+/* 外层 .app-window-body 已是列向 flex，这里撑满剩余高度即可 */
 .ss-app {
     display: flex;
     flex-direction: column;
-    height: 100%;
+    flex: 1 1 auto;
+    min-height: 0;
 }
 
 .ss-main {
@@ -131,6 +133,28 @@
     text-decoration: underline;
 }
 
+/* 区块标题右侧的轻量操作（「还原默认值」）：观感跟「详情」链接一致，
+   不抢标题的注意力，也就不必塞一个实心按钮进去 */
+.ss-head-link {
+    flex: 0 0 auto;
+    padding: 0 2px;
+    border: 0;
+    background: none;
+    color: var(--accent, #0d6efd);
+    font-size: 11px;
+    font-weight: 400;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.ss-head-link:hover {
+    text-decoration: underline;
+}
+
+.ss-head-link:active {
+    color: var(--text);
+}
+
 .ss-env-head .ss-icon-btn {
     width: 20px;
     height: 20px;
@@ -228,13 +252,10 @@
 .ss-table-head,
 .ss-folder-row {
     display: grid;
-    /* 列序：文件夹图标 · 路径(可伸缩) · 精度 · 数量 · 启用 · 操作 · 拖动把手
-       启用开关与把手都放行尾：路径最需要宽度，这两个是低频操作，不该抢最前面的位置 */
-    grid-template-columns: 20px minmax(0, 1fr) 50px 34px 30px 42px 14px;
-    gap: 3px;
+    grid-template-columns: 20px minmax(0, 1fr) auto 40px 20px 40px 14px;
+    gap: 1px;
     align-items: center;
     min-width: 0;
-    padding: 1px 5px;
     box-sizing: border-box;
 }
 

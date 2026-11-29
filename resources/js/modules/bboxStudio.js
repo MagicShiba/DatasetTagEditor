@@ -3,6 +3,7 @@
 // 文本编辑复用 dte_edit_caption 的规则：高亮 + 自动补全 + JSON 展开/压缩
 
 import { config } from "./config.js";
+import { t } from "./i18n.js";
 import { joinTagsWithSepts } from "./dataset.js";
 import { bindAutocomplete, wasAcHiddenByEscape } from "./autocomplete.js";
 import { parseRules, applyHighlight } from "./highlight.js";
@@ -38,10 +39,13 @@ let rightCreate = null;
 const COLOR_PALETTE = ["#00e5ff", "#ffd54f", "#7ef29a", "#ff8a80", "#ce93d8", "#ffab91"];
 
 function nextDefaultLabel() {
+    // 默认标签按当前语言生成，并跳过已经被占用的序号
+    const pattern = t("extra_tools.default_label");
+    const labelOf = (n) => pattern.replace("{n}", String(n));
     const set = new Set(boxes.map(b => b.label));
     let n = 1;
-    while (set.has(`物体${n}`)) n++;
-    return `物体${n}`;
+    while (set.has(labelOf(n))) n++;
+    return labelOf(n);
 }
 
 function writeBackText(text) {
@@ -465,7 +469,7 @@ function setPreviewImage(src, dim = false){
 }
 async function pickBackgroundImage(){
     try{
-        let picked = await Neutralino.os.showOpenDialog("选择背景图像",{ filters: [{ name:"Images", extensions:["png","jpg","jpeg","webp","bmp","gif"] }]});
+        let picked = await Neutralino.os.showOpenDialog(t("extra_tools.pick_bg_dialog"),{ filters: [{ name:"Images", extensions:["png","jpg","jpeg","webp","bmp","gif"] }]});
         if(!picked) return;
         let path = picked;
         if(Array.isArray(picked)) path = picked[0];
@@ -509,7 +513,7 @@ export async function loadImageByPath(imgPath){
     } catch (err) {
         setPreviewImage(imgPath, true);
     }
-    if (els.bgPathLabel) els.bgPathLabel.textContent = imgPath + " (导入)";
+    if (els.bgPathLabel) els.bgPathLabel.textContent = imgPath + " " + t("extra_tools.imported_tag");
 }
 
 // 比例控制：画布始终保持比例、完整显示且宽高之一填满可用空间
@@ -599,7 +603,6 @@ export function initStudio(){
         bgClear: document.getElementById("bbox_studio_clear_bg"),
         bgColor: document.getElementById("bbox_studio_bg_color"),
         bgPathLabel: document.getElementById("bbox_studio_bg_path"),
-        closeBtn: document.getElementById("bbox_studio_close"),
         importBtn: document.getElementById("bbox_studio_import"),
         copyBtn: document.getElementById("bbox_studio_copy"),
         clearBtn: document.getElementById("bbox_studio_clear_boxes"),
@@ -778,8 +781,6 @@ export function initStudio(){
         });
     }
 
-    if(els.closeBtn) els.closeBtn.addEventListener("click", closeStudio);
-
     els.canvas.tabIndex = 0;
     els.canvas.addEventListener("keydown", e=>{
         if((e.key==="Delete"||e.key==="Backspace")&&selected>=0){ e.preventDefault(); deleteSelectedBox(); return; }
@@ -902,8 +903,4 @@ export function initStudio(){
         draw();
     });
     applyRatio();
-}
-
-export function closeStudio(){
-    try { Neutralino.app.exit(); } catch (e) { window.close(); }
 }

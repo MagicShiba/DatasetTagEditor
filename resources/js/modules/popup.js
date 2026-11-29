@@ -1,6 +1,8 @@
-// popup.js - 通用浮窗模板与行为（骨架创建 / 拖动 / 缩放 / 外部关闭 / 固定 / 焦点层级）
+// popup.js - 通用浮窗模板与行为（骨架创建 / 拖动 / 缩放 / 最小化 / 外部关闭 / 固定 / 焦点层级）
 // 页面中仅需一份 <template id="popup_template">，所有浮窗都由此模板动态创建，
 // 调用方只需提供标题、按钮与内容，无需在 HTML 中重复写骨架。
+
+import { t } from "./i18n.js";
 
 // 已创建浮窗注册表（id -> 元素，仅模块内部用于幂等创建）
 const popupRegistry = new Map();
@@ -12,11 +14,27 @@ function getPopup(id) {
 const POPUP_SIZE_CLASS = { list: "llm-progress-panel", text: "translate-popup", history: "llm-history-panel" };
 const POPUP_BODY_CLASS = { list: "llm-progress-body", text: "translate-popup-body", history: "llm-history-body" };
 
+const ICON = {
+    min: '−',
+    restore: '☐',
+    close: '✕',
+};
+
+// 标题栏按钮的提示文案：既写当前值，也写 data-i18n-*，切换语言时由 applyI18n 重刷
+function setBtnLabel(btn, key) {
+    const text = t(key);
+    btn.title = text;
+    btn.setAttribute("aria-label", text);
+    btn.setAttribute("data-i18n-title", key);
+    btn.setAttribute("data-i18n-aria-label", key);
+}
+
 // 标题栏按钮预设：统一符号与样式，调用方按需选用
 const POPUP_BTN = {
     pin: { cls: "translate-pin-btn", text: "📌" },
     refresh: { cls: "translate-refresh-btn", text: "↻" },
-    close: { cls: "translate-close-btn", text: "✕" },
+    min: { cls: "translate-min-btn", html: ICON.min },
+    close: { cls: "translate-close-btn", html: ICON.close },
 };
 
 // 从模板创建浮窗骨架并填充内容，挂到 body 后返回元素。
@@ -53,10 +71,26 @@ export function createPopup(def) {
         const btn = document.createElement("button");
         if (b.id) btn.id = b.id;
         btn.className = preset.cls;
-        btn.textContent = b.text || preset.text;
+        // 文案优先级：调用方自定义 text > 预设图标 > 预设文字（📌 / ↻）
+        if (b.text) btn.textContent = b.text;
+        else if (preset.html) btn.innerHTML = preset.html;
+        else if (preset.text) btn.textContent = preset.text;
         if (b.titleKey) btn.setAttribute("data-i18n-title", b.titleKey);
         if (b.title) btn.title = b.title;
         header.appendChild(btn);
+    }
+
+    // 最小化按钮：所有浮窗默认都有，调用方不用逐个声明。
+    // 放在 ✕ 左边；调用方传参顺序再怎么变，关闭也始终钉在最右
+    if (def.minimizable !== false) {
+        const minBtn = document.createElement("button");
+        minBtn.className = POPUP_BTN.min.cls;
+        minBtn.innerHTML = POPUP_BTN.min.html;
+        setBtnLabel(minBtn, "window.minimize");
+        const closeBtn = header.querySelector("." + POPUP_BTN.close.cls);
+        // 先把 ✕ 挪到最右，再把最小化插在它左边，得到 [.. refresh][min][close]
+        if (closeBtn && header.lastElementChild !== closeBtn) header.appendChild(closeBtn);
+        header.insertBefore(minBtn, closeBtn || null);
     }
 
     // 内容区
@@ -95,6 +129,161 @@ export function focusPopup(el) {
     }
 }
 
+/** 取消全部浮窗的高亮（焦点回到主界面时用） */
+export function blurPopups() {
+    for (const p of trackedPopups) p.classList.remove("focused");
+}
+
+// 点在浮窗之外的东西（主界面、工具栏、另一个浮窗的空白处）说明焦点已经离开，
+// 这里统一摘掉高亮。整页只挂一个监听，而不是每个浮窗各挂一个。
+let focusWatcherBound = false;
+function bindFocusWatcher() {
+    if (focusWatcherBound) return;
+    focusWatcherBound = true;
+    document.addEventListener("pointerdown", (e) => {
+        for (const p of trackedPopups) {
+            if (!p.contains(e.target)) p.classList.remove("focused");
+        }
+    }, true);
+    // 整个应用都切到后台了，浮窗当然也谈不上有焦点
+    window.addEventListener("blur", () => blurPopups());
+}
+
+// ------------------------------------------------ 最小化（收进页面底部）
+
+const DOCK_ID = "popup_dock";
+
+// 拖动 / 还原时，标题栏至少要留在视野里这么多，否则窗口再也抓不回来。
+// 内容区允许露到主窗口外面 —— 想看清楚时把浮窗往边缘一推就行。
+const KEEP_W = 96;   // 水平方向留在视野内的标题宽度
+const KEEP_H = 22;   // 垂直方向留在视野内的标题高度
+
+/** 底部吸附条：最小化的浮窗按创建顺序排成一行；没有内容时整条隐藏 */
+function dock() {
+    let d = document.getElementById(DOCK_ID);
+    if (d) return d;
+    d = document.createElement("div");
+    d.id = DOCK_ID;
+    d.className = "popup-dock";
+    document.body.appendChild(d);
+    return d;
+}
+
+function syncDock() {
+    const d = document.getElementById(DOCK_ID);
+    if (!d) return;
+    d.style.display = d.children.length ? "" : "none";
+}
+
+/** 把浮窗夹回"标题还看得见"的范围；拖动每一帧和还原时都会走一遍 */
+function clampToViewport(el) {
+    const w = el.offsetWidth, h = el.offsetHeight;
+    const header = el.querySelector(".translate-popup-header");
+    const keepX = Math.min(KEEP_W, w);
+    const keepY = Math.min(KEEP_H, header ? header.offsetHeight : KEEP_H, h);
+    const left = parseFloat(el.style.left);
+    const top = parseFloat(el.style.top);
+    const cx = Number.isFinite(left) ? left : el.offsetLeft;
+    const cy = Number.isFinite(top) ? top : el.offsetTop;
+    el.style.left = Math.max(keepX - w, Math.min(cx, window.innerWidth - keepX)) + "px";
+    el.style.top = Math.max(0, Math.min(cy, window.innerHeight - keepY)) + "px";
+}
+
+export function isMinimized(el) {
+    return !!el && el.classList.contains("minimized");
+}
+
+// 底条里的胶囊可以左右拖着换位置：指针越过某个兄弟的中线就换位。
+// 整排总宽不随顺序变化，所以换位时左边起点不动，不会整排跳。
+// 位移小于 4px 仍按"点击"处理 —— 点标题就是还原。
+const DOCK_DRAG_THRESHOLD = 4;
+
+function bindDockDrag(el, downEvent) {
+    const dockEl = el.parentElement;
+    if (!dockEl) return;
+    const startX = downEvent.clientX;
+    let moved = false;
+
+    const onMove = (ev) => {
+        if (!moved) {
+            // 判定用总位移：竖着拉一下也不算"点了一下"，别一松手就还原
+            const dist = Math.hypot(ev.clientX - startX, ev.clientY - downEvent.clientY);
+            if (dist < DOCK_DRAG_THRESHOLD) return;
+            moved = true;
+            el.classList.add("dock-dragging");
+            document.body.style.userSelect = "none";
+        }
+        const others = [...dockEl.children].filter((c) => c !== el);
+        let idx = others.findIndex((s) => {
+            const r = s.getBoundingClientRect();
+            return ev.clientX < r.left + r.width / 2;
+        });
+        if (idx < 0) idx = others.length;
+        if ([...dockEl.children].indexOf(el) !== idx) {
+            dockEl.insertBefore(el, others[idx] || null);
+        }
+    };
+
+    const onUp = () => {
+        window.removeEventListener("mousemove", onMove, true);
+        window.removeEventListener("mouseup", onUp, true);
+        document.body.style.userSelect = "";
+        if (!moved) return;
+        el.classList.remove("dock-dragging");
+        // 拖完浏览器还会补一个 click，别让它被当成"点标题还原"
+        el._dockDragEndAt = Date.now();
+    };
+
+    window.addEventListener("mousemove", onMove, true);
+    window.addEventListener("mouseup", onUp, true);
+}
+
+/**
+ * 最小化 / 还原。
+ * 最小化时把浮窗挪进底部吸附条，只留标题（自动省略）和一个还原按钮；
+ * 还原时按最小化前记下的内联样式回填，位置和尺寸都跟原来一样。
+ * focus=false 用于"马上要隐藏它"的场景，别给一个即将消失的窗口打高亮。
+ */
+export function setMinimized(el, on, focus = true) {
+    if (!el) return;
+    const btn = el.querySelector(".translate-min-btn");
+    if (on) {
+        if (isMinimized(el)) return;
+        // 记内联值而不是 offsetWidth：内联为空说明尺寸由 CSS 类决定，
+        // 还原时也该继续由 CSS 决定（窗口变窄时还能自适应）
+        el._preMin = {
+            left: el.style.left, top: el.style.top,
+            width: el.style.width, height: el.style.height,
+        };
+        el.classList.add("minimized");
+        el.classList.remove("focused");
+        el.style.left = ""; el.style.top = "";
+        el.style.width = ""; el.style.height = "";
+        dock().appendChild(el);
+        if (btn) {
+            // 还原图标用方框（与最小化按钮同一套符号，大小与字重一致）
+            btn.innerHTML = ICON.restore;
+            setBtnLabel(btn, "window.restore");
+        }
+    } else {
+        if (!isMinimized(el)) return;
+        const p = el._preMin || {};
+        document.body.appendChild(el);
+        el.classList.remove("minimized");
+        el.style.left = p.left || "";
+        el.style.top = p.top || "";
+        el.style.width = p.width || "";
+        el.style.height = p.height || "";
+        clampToViewport(el);
+        if (btn) {
+            btn.innerHTML = ICON.min;
+            setBtnLabel(btn, "window.minimize");
+        }
+        if (focus) focusPopup(el);
+    }
+    syncDock();
+}
+
 // 首次显示时居中并设置默认尺寸（之后拖动/缩放会记住位置，不再重置，仅 showPopup 内部使用）
 function centerPopup(el, w = 480, h = 360) {
     const vw = window.innerWidth - 16;
@@ -107,17 +296,20 @@ function centerPopup(el, w = 480, h = 360) {
     el.style.top = Math.max(0, Math.round((window.innerHeight - ph) / 2)) + "px";
 }
 
-// 显示浮窗：去 hidden、首次自动居中、置顶聚焦
+// 显示浮窗：先还原（万一还收在底条里）、去 hidden、首次自动居中、置顶聚焦
 export function showPopup(el, w, h) {
     if (!el) return;
+    // 顺序要紧：先还原几何，下面 centerPopup 才会因为 left 已存在而跳过
+    setMinimized(el, false, false);
     el.classList.remove("hidden");
     if (!el.style.width || !el.style.left) centerPopup(el, w, h);
     focusPopup(el);
 }
 
-// 隐藏浮窗并取消其焦点高亮
+// 隐藏浮窗：收在底条里的先放回去，再隐藏并取消焦点高亮
 export function hidePopup(el) {
     if (!el) return;
+    setMinimized(el, false, false);
     el.classList.add("hidden");
     el.classList.remove("focused");
 }
@@ -155,15 +347,27 @@ export function setupPopup(el, opts = {}) {
     } = opts;
 
     trackedPopups.add(el);
+    bindFocusWatcher();
 
-    // 点按浮窗内部即置顶聚焦（含标题栏按钮、内容区）
-    el.addEventListener("pointerdown", () => focusPopup(el), true);
+    // 点按浮窗内部即置顶聚焦（含标题栏按钮、内容区）；收在底条里的那条不算焦点
+    el.addEventListener("pointerdown", () => {
+        if (!isMinimized(el)) focusPopup(el);
+    }, true);
 
     // ✕ 关闭
     if (closeBtn) {
         closeBtn.addEventListener("click", () => {
             hidePopup(el);
             if (onClose) onClose();
+        });
+    }
+
+    // − 最小化 / □ 还原（阻止冒泡：最小化时点标题栏本身也等于还原）
+    const minBtn = el.querySelector(".translate-min-btn");
+    if (minBtn) {
+        minBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            setMinimized(el, !isMinimized(el));
         });
     }
 
@@ -182,6 +386,9 @@ export function setupPopup(el, opts = {}) {
             if (el.classList.contains("hidden")) return;
             if (isPinned && isPinned()) return;
             if (el.contains(e.target)) return;
+            // 底部吸附条上的操作不该被当成"点了外面"：点另一个胶囊只是想切过去，
+            // 顺手把这个浮窗关掉太粗暴
+            if (e.target.closest && e.target.closest("#" + DOCK_ID)) return;
             for (const ig of ignoreOutside) {
                 const node = typeof ig === "string" ? document.querySelector(ig) : ig;
                 if (node && (node === e.target || node.contains(e.target))) return;
@@ -198,15 +405,25 @@ export function setupPopup(el, opts = {}) {
         let drag = null;
         header.addEventListener("mousedown", (e) => {
             if (dragIgnore && e.target.closest && e.target.closest(dragIgnore)) return;
+            // 收在底条里的：按住可以在条内拖着换位置，松手不动就是还原
+            if (isMinimized(el)) { bindDockDrag(el, e); return; }
             drag = { dx: e.clientX - el.offsetLeft, dy: e.clientY - el.offsetTop };
             e.preventDefault();
             document.body.style.userSelect = "none";
             focusPopup(el);
         });
+        // 单击底条里的标题即还原（刚拖动过的那次不算）
+        header.addEventListener("click", () => {
+            if (!isMinimized(el)) return;
+            if (Date.now() - (el._dockDragEndAt || 0) < 300) return;
+            setMinimized(el, false);
+        });
         window.addEventListener("mousemove", (e) => {
             if (!drag) return;
-            el.style.left = Math.max(0, Math.min(e.clientX - drag.dx, window.innerWidth - el.offsetWidth)) + "px";
-            el.style.top = Math.max(0, Math.min(e.clientY - drag.dy, window.innerHeight - el.offsetHeight)) + "px";
+            // 不再把整窗钳在视口内：内容可以推到主窗口外面，只要标题还留一截能抓
+            el.style.left = (e.clientX - drag.dx) + "px";
+            el.style.top = (e.clientY - drag.dy) + "px";
+            clampToViewport(el);
         });
         window.addEventListener("mouseup", () => {
             if (drag) document.body.style.userSelect = "";

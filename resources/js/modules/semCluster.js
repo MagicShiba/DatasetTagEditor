@@ -187,7 +187,8 @@ export async function classifyIndex(index, labels, opts = {}) {
     if (!count || !dim || !labels || !labels.length) return { groups: [], count: 0 };
 
     const bins = labels.map((l) => ({ label: l.label, members: [], sum: 0 }));
-    const none = { label: "未匹配", members: [], sum: 0 };
+    // 未匹配用标记而不是文案：label 由界面按当前语言显示
+    const none = { label: "", unmatched: true, members: [], sum: 0 };
 
     for (let i = 0; i < count; i++) {
         const off = i * dim;
@@ -213,6 +214,7 @@ export async function classifyIndex(index, labels, opts = {}) {
 
     const pack = (g) => ({
         label: g.label,
+        unmatched: !!g.unmatched,
         members: g.members,
         size: g.members.length,
         avg: g.members.length ? g.sum / g.members.length : 0,

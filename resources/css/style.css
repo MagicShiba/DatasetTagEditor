@@ -2344,6 +2344,89 @@ input[type="radio"] {
   color: var(--on-accent);
 }
 
+/* ---------------- 最小化：收进页面底部的吸附条 ---------------- */
+
+/* 吸附条本身不吃鼠标（pointer-events:none），只有里面的浮窗接事件，
+   否则一条透明的横带会把主界面底部挡住。
+   层级压在普通浮窗之上：条里的小胶囊必须点得到，不能被一个拖到底部的浮窗盖住 */
+.popup-dock {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1290000;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  justify-content: center;
+  align-items: flex-end;
+  pointer-events: none;
+}
+
+/* 最小化后的样子：一行小胶囊，只剩标题（自动省略）与还原按钮。
+   各尺寸预设给的 width/min-height 都要压掉，所以统一用 !important */
+.popup-window.minimized {
+  position: relative !important;
+  left: auto !important;
+  top: auto !important;
+  width: auto !important;
+  height: 28px !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  max-width: 220px !important;
+  margin: 0;
+  border-radius: 6px;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+  flex: 0 1 auto;
+  pointer-events: auto;
+}
+
+.popup-window.minimized .translate-popup-header {
+  height: 100%;
+  padding: 0 4px 0 8px;
+  cursor: pointer;
+}
+
+/* 拖动中的胶囊：抬起来一点、压过邻座，让换位看起来是"被拎着挪"而不是闪跳 */
+.popup-window.minimized.dock-dragging {
+  z-index: 1300000;
+  transform: translateY(-2px);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.5);
+}
+
+.popup-window.minimized.dock-dragging .translate-popup-header,
+.popup-window.minimized.dock-dragging .translate-popup-header .translate-popup-title {
+  cursor: grabbing;
+}
+
+/* 胶囊里的还原按钮：和普通标题栏用同一套图标，只是条子矮、按钮宽度略收 */
+.popup-window.minimized .translate-min-btn {
+  flex: none;
+  width: 20px;
+  height: 100%;
+}
+
+.popup-window.minimized .translate-popup-title {
+  flex: 0 1 auto;
+  max-width: 150px;   /* 限制显示长度，超出用省略号 */
+  font-size: 12px;
+}
+
+/* 胶囊里只留最小化（此时是还原）一个按钮，其余按钮与内容全部收起 */
+.popup-window.minimized .translate-popup-header > button:not(.translate-min-btn) {
+  display: none;
+}
+
+.popup-window.minimized .translate-popup-body,
+.popup-window.minimized .popup-body,
+.popup-window.minimized .llm-progress-body,
+.popup-window.minimized .llm-history-body,
+.popup-window.minimized .modal-actions,
+.popup-window.minimized .translate-resize {
+  display: none !important;
+}
+
 /* 尺寸预设：列表型浮窗（反推 / json / 换行）稍宽 */
 .llm-progress-panel {
   width: min(300px, 90vw);
@@ -2862,8 +2945,7 @@ input[type="radio"] {
 .translate-popup-header {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 2px 4px;
+  padding: 2px;
   background: var(--popup-header-bg);
   cursor: move;
   user-select: none;
@@ -2880,10 +2962,12 @@ input[type="radio"] {
 
 .translate-pin-btn,
 .translate-close-btn,
-.translate-refresh-btn {
-  width: 24px;
+.translate-refresh-btn,
+.translate-min-btn {
+  width: 22px;
   height: 22px;
   display: flex;
+  font-size: 15px;
   align-items: center;
   justify-content: center;
   border: none;
@@ -2893,6 +2977,7 @@ input[type="radio"] {
   cursor: pointer;
   padding: 0;
   line-height: 1;
+  font-weight: bold;
 }
 
 .translate-refresh-btn {
@@ -2906,14 +2991,10 @@ input[type="radio"] {
   font-size: 13px;
 }
 
-.translate-close-btn {
-  font-size: 15px;
-  font-weight: bold;
-}
-
 .translate-pin-btn:hover,
 .translate-close-btn:hover,
-.translate-refresh-btn:hover {
+.translate-refresh-btn:hover,
+.translate-min-btn:hover {
   background: var(--hover-overlay);
   color: var(--text);
 }
@@ -3191,16 +3272,6 @@ input[type="radio"] {
   box-shadow: 0 8px 30px rgba(0,0,0,0.6);
   overflow: hidden;
 }
-.bbox-studio-header {
-  flex: none;
-  border-bottom: 1px solid var(--border);
-  -webkit-app-region: drag;
-}
-.bbox-studio-header .translate-close-btn,
-.bbox-studio-header .translate-popup-title {
-  -webkit-app-region: no-drag;
-}
-.bbox-studio-header-spacer { flex: 1; }
 .bbox-studio-body {
   flex: 1;
   min-height: 0;
@@ -3381,8 +3452,14 @@ input[type="radio"] {
   flex: 1;
   min-width: 60px;
 }
-/* 独立窗口模式（bbox_studio.html） */
-body.bbox-studio-standalone {
+/* ============ 子窗口外框（语义搜索 / 相似图查找 / 边界框画板共用） ============
+   三个子窗口都是无边框窗口（borderless），系统标题栏不存在，边框、标题栏、
+   缩放手柄全部由页面自己画。样式只在这里定义一次，各页只放结构：
+     body.app-frame > .app-window > (.app-window-header + .app-window-body)
+   句柄 .app-window-resize 挂在 body 上（左 / 右 / 下 / 右下角）。
+   上边缘不放句柄：标题栏就贴着顶边，再让出 6px 会抢掉拖动的手感。
+   拖动、双击最大化、改尺寸的行为在 js/modules/windowChrome.js 里。 */
+body.app-frame {
   margin: 0;
   height: 100vh;
   overflow: hidden;
@@ -3390,10 +3467,126 @@ body.bbox-studio-standalone {
   border: 1px solid var(--border);
   outline: none;
 }
+.app-window {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  background: var(--bg);
+  overflow: hidden;
+}
+.app-window-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 4px 0 10px;
+  background: var(--popup-header-bg);
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+}
+.app-window-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 标题栏右侧的两个窗口按钮：最小化 / 关闭，同一套尺寸 */
+.app-window-min,
+.app-window-close {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 15px;
+  font-weight: bold;
+  line-height: 1;
+  cursor: pointer;
+}
+/* 减号在 15px 下会偏上，单独把它往上提一点，视觉上才居中 */
+.app-window-min {
+  font-size: 17px;
+  padding-bottom: 2px;
+}
+.app-window-min:hover,
+.app-window-close:hover {
+  background: var(--hover-overlay);
+  color: var(--text);
+}
+/* 有焦点时标题栏跟浮窗一样走高亮，失去焦点（切到别的窗口）就退回灰底。
+   判断走 document.hasFocus() + window 的 focus/blur，见 windowChrome.js */
+body.win-focused .app-window-header {
+  background: var(--accent-hover);
+  border-bottom-color: var(--accent);
+}
+body.win-focused .app-window-title {
+  color: var(--on-accent);
+}
+body.win-focused .app-window-min,
+body.win-focused .app-window-close {
+  color: var(--on-accent);
+  opacity: 0.85;
+}
+body.win-focused .app-window-min:hover,
+body.win-focused .app-window-close:hover {
+  background: rgba(0, 0, 0, 0.18);
+  color: var(--on-accent);
+  opacity: 1;
+}
+.app-window-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+/* 无边框窗口自己实现改尺寸：右 / 下 / 右下角三根拖拽条 */
+.app-window-resize {
+  position: absolute;
+  z-index: 1000;
+  touch-action: none;
+  user-select: none;
+}
+.app-window-resize.w {
+  /* 底边留出 6px，让下边缘的拖拽条优先吃到底部那一条，不会两条手柄抢鼠标 */
+  top: 0; left: 0; bottom: 6px; width: 6px;
+  cursor: ew-resize;
+}
+.app-window-resize.e {
+  top: 0; right: 0; bottom: 16px; width: 6px;
+  cursor: ew-resize;
+}
+.app-window-resize.s {
+  left: 0; right: 16px; bottom: 0; height: 6px;
+  cursor: ns-resize;
+}
+.app-window-resize.se {
+  right: 0; bottom: 0; width: 16px; height: 16px;
+  cursor: nwse-resize;
+  background: linear-gradient(135deg, transparent 50%, var(--border) 50%, var(--border) 65%, transparent 65%);
+}
+.app-window-resize:hover { background-color: var(--accent-soft); }
+.app-window-resize.se:hover {
+  background: linear-gradient(135deg, transparent 50%, var(--accent) 50%, var(--accent) 65%, transparent 65%);
+}
+
+/* 边界框画板独立窗口：面板与内层窗口都撑满外框，不再自带边框/阴影 */
 .bbox-studio-standalone-panel {
   position: relative;
-  width: 100vw;
-  height: 100vh;
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
   background: var(--bg);
   overflow: hidden;
@@ -3403,31 +3596,12 @@ body.bbox-studio-standalone {
   height: 100% !important;
   max-width: none !important;
   max-height: none !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
   border: none !important;
   border-radius: 0 !important;
   box-shadow: none !important;
 }
-.bbox-resize-handle {
-  position: absolute;
-  z-index: 10000;
-  touch-action: none;
-  user-select: none;
-}
-.bbox-resize-handle.e {
-  top: 0; right: 0; bottom: 16px; width: 8px;
-  cursor: ew-resize;
-}
-.bbox-resize-handle.s {
-  left: 0; right: 16px; bottom: 0; height: 8px;
-  cursor: ns-resize;
-}
-.bbox-resize-handle.se {
-  right: 0; bottom: 0; width: 16px; height: 16px;
-  cursor: nwse-resize;
-  background: linear-gradient(135deg, transparent 50%, var(--border) 50%, var(--border) 65%, transparent 65%);
-}
-.bbox-resize-handle:hover { background-color: var(--accent-soft); }
-.bbox-resize-handle.se:hover { background: linear-gradient(135deg, transparent 50%, var(--accent) 50%, var(--accent) 65%, transparent 65%); }
 
 /* ============ 图像分辨率调整浮窗 ============ */
 .image-tool-popup-body,

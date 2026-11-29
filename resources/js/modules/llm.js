@@ -5,6 +5,7 @@ import { getSetting, getActivePrompt, getPromptByName } from "./config.js";
 import { readBinaryFile } from "./api.js";
 import { getImageMime } from "./utils.js";
 import { addHistoryEntry } from "./llmHistory.js";
+import { t } from "./i18n.js";
 
 // 获取当前激活的 LLM 配置
 export function getActiveLlmConfig() {
@@ -49,7 +50,7 @@ export function toModelsUrl(url) {
 
 // 查询服务端可用模型列表，返回模型 ID 数组
 export async function fetchModelIds(config) {
-    if (!config || !config.api_url) throw new Error("API URL 未配置");
+    if (!config || !config.api_url) throw new Error(t("llm.err_api_url"));
     const headers = {};
     if (config.api_key) headers["Authorization"] = `Bearer ${config.api_key}`;
     const response = await fetch(toModelsUrl(config.api_url), { method: "GET", headers });
@@ -184,8 +185,8 @@ async function streamChat(config, payload, onChunk, onReasoning, onStats, meta =
 // onStats: ({ usage, durationMs }) => void
 export async function runLlmFunction(fn, input, onChunk, onReasoning, onStats) {
     const config = resolveLlmConfig(fn.config);
-    if (!config) throw new Error("未配置 LLM，请先在设置中配置模型");
-    if (!config.api_url) throw new Error("LLM API URL 未配置");
+    if (!config) throw new Error(t("llm.err_no_config"));
+    if (!config.api_url) throw new Error(t("llm.err_no_api_url"));
 
     // 组装 user 消息内容（按需包含用户提示、编辑框文本与图片）
     const content = [];
@@ -224,12 +225,12 @@ export async function runLlmFunction(fn, input, onChunk, onReasoning, onStats) {
 export async function reverseCaption(imagePath, promptName) {
     const preset = getPromptByName("reverse", promptName);
     const config = resolveLlmConfig(preset.config);
-    if (!config) throw new Error("未配置 LLM，请先在设置中配置模型");
-    if (!config.api_url) throw new Error("LLM API URL 未配置");
+    if (!config) throw new Error(t("llm.err_no_config"));
+    if (!config.api_url) throw new Error(t("llm.err_no_api_url"));
 
     const maxRes = config.max_image_resolution || 0;
     const imageDataUrl = await prepareImage(imagePath, maxRes);
-    if (!imageDataUrl) throw new Error("图片加载失败");
+    if (!imageDataUrl) throw new Error(t("llm.err_image_load"));
 
     const prompt = preset.prompt || "";
     const payload = {
@@ -251,8 +252,8 @@ export async function reverseCaption(imagePath, promptName) {
 export async function translateText(text, onChunk) {
     const preset = getActivePrompt("translate");
     const config = resolveLlmConfig(preset.config);
-    if (!config) throw new Error("未配置 LLM，请先在设置中配置模型");
-    if (!config.api_url) throw new Error("LLM API URL 未配置");
+    if (!config) throw new Error(t("llm.err_no_config"));
+    if (!config.api_url) throw new Error(t("llm.err_no_api_url"));
 
     const prompt = preset.prompt || "";
     const payload = {
@@ -334,7 +335,7 @@ function loadImage(src) {
     return new Promise((resolve, reject) => {
         const img = new Image();
         img.onload = () => resolve(img);
-        img.onerror = () => reject(new Error("图片加载失败"));
+        img.onerror = () => reject(new Error(t("llm.err_image_load")));
         img.src = src;
     });
 }

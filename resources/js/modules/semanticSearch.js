@@ -8,7 +8,8 @@ import {
     getServerInfo, serverAlive, setImageUrlResolver,
     preprocVersion, getTokenBudget, setTokenBudget, TOKEN_BUDGETS,
     retrievalQueryText, getTaskPrefixes, taskLabelOf, docSpaceOf,
-    TEXT_TASKS, TASK_FAMILIES, setTextTask, getTextTaskId, getCustomTaskName,
+    TEXT_TASKS, TASK_FAMILIES, familyLabelOf, taskShortOf, taskHintOf,
+    setTextTask, getTextTaskId, getCustomTaskName,
 } from "./semBackend.js";
 import {
     listFolders, addFolder, removeFolder, scanFolder, loadFolder,
@@ -19,6 +20,10 @@ import { clusterIndex, classifyIndex } from "./semCluster.js";
 import { createFolderDrag } from "./folderDrag.js";
 import { mountDir, showFolderDialog, revealInExplorer, openWithDefaultApp, getStats, createDirectory, writeTextFile } from "./api.js";
 import { canonicalPath, dirKey, encodePathUrl, sleep, errText, getBasename as baseName, formatBytes as fmtBytes } from "./utils.js";
+import { t as tr } from "./i18n.js";
+
+/** 本窗口的界面文案：键都在语言包的 [semantic] 分区下 */
+const S = (key) => tr(`semantic.${key}`);
 
 const $ = (id) => document.getElementById(id);
 
@@ -29,17 +34,29 @@ const LINKS = {
     runtime: "https://lmstudio.ai/docs/cli/runtime",
 };
 
-const state = {
-    env: null,               // detectEnv() 的结果
-    folders: [],             // listFolders() 的结果 + enabled 标记
-    mounts: [],              // [{ dir, prefix }] 用于把本地路径拼成可显示的 URL
+// 检索设置的出厂值：「还原默认值」和首次运行的初值共用这一份，
+// 免得改了一边忘了另一边。任务类型与分类标签不在这里 ——
+// 前者决定文本索引空间（还原等于偷偷换掉检索空间），后者是用户自己敲的内容。
+const DEFAULTS = {
     topk: 50,
     thImg: 0.8,              // 图找图
     thTxtImg: 0.7,           // 文找图
     thTxt: 0.9,              // 文找文
-    classifyTh: 0.5,         // 分类阈值：单独保留，避免跟着文找文的 0.9 变得几乎无匹配
     clusterTh: 0.82,         // 聚类阈值：低于它的向量自成一类
-    ragLen: DEFAULT_RAG_LEN,  // 文档切片长度（字符）
+    ragLen: DEFAULT_RAG_LEN, // 文档切片长度（字符）
+};
+
+const state = {
+    env: null,               // detectEnv() 的结果
+    folders: [],             // listFolders() 的结果 + enabled 标记
+    mounts: [],              // [{ dir, prefix }] 用于把本地路径拼成可显示的 URL
+    topk: DEFAULTS.topk,
+    thImg: DEFAULTS.thImg,   // 图找图
+    thTxtImg: DEFAULTS.thTxtImg,   // 文找图
+    thTxt: DEFAULTS.thTxt,   // 文找文
+    classifyTh: 0.5,         // 分类阈值：单独保留，避免跟着文找文的 0.9 变得几乎无匹配
+    clusterTh: DEFAULTS.clusterTh, // 聚类阈值：低于它的向量自成一类
+    ragLen: DEFAULTS.ragLen, // 文档切片长度（字符）
     useCaption: false,
     busy: false,
     cache: null,             // { paths, flat, norms, dim, count } 载入的检索索引
@@ -90,8 +107,9 @@ function invalidateTextIndex() {
     state.textView = null;
 }
 
-// 相似度打分全在 rank() 里：查询向量归一化一次，库里的向量在载入时已算好 1/||v||，
-// 所以内层只剩点积。原来是每条都算一遍完整余弦（含两段平方和），慢三倍。
+// 相似度打分全在 rankFused() 里（rank() 是单查询的特例）：查询向量归一化一次，
+// 库里的向量在载入时已算好 1/||v||，所以内层只剩点积。原来是每条都算一遍完整余弦
+// （含两段平方和），慢三倍。
 
 // 设置持久化：跟缓存放一起，清缓存时不动它
 function settingsPath() { return `${cacheDir()}/settings.json`; }
@@ -198,7 +216,7 @@ function renderEnv() {
     const env = state.env;
     if (!env) {
         dot.className = "ss-dot wait";
-        sum.textContent = "正在检测…";
+        sum.textContent = S("env_checking");
         toggle.hidden = true;
         body.hidden = true;
         return;
@@ -213,10 +231,10 @@ function renderEnv() {
     let summary = "";
     if (!backends.length) {
         status = "bad";
-        summary = env.reason === "no_lms" ? "未安装 LM Studio" : "缺少 llama.cpp 运行时";
+        summary = env.reason === "no_lms" ? S("env_no_lms") : S("env_no_runtime");
     } else if (!visual.length) {
         status = "bad";
-        summary = models.length ? "缺少视觉编码器（mmproj）" : "缺少 EmbeddingGemma 2 模型";
+        summary = models.length ? S("env_no_mmproj") : S("env_no_model");
     } else {
         const be = backends[0];
         summary = `${be.cuda ? "CUDA" : "CPU"} · ${baseName(visual[0].text)}`;
@@ -229,59 +247,58 @@ function renderEnv() {
 
     // ---- 详情 ----
     if (!backends.length) {
-        body.appendChild(envLine("bad", "LM Studio", "未找到 llama.cpp 运行时"));
+        body.appendChild(envLine("bad", "LM Studio", S("env_runtime_missing")));
         const warn = document.createElement("div");
         warn.className = "ss-env-warn";
-        warn.textContent = "语义搜索需要一个本地 llama-server。装好 LM Studio 后，"
-            + "在左侧「开发者 → Runtime」里下载任意 llama.cpp 运行时（建议 CUDA 版），本工具会自动发现它。";
+        warn.textContent = S("env_runtime_hint");
         body.appendChild(warn);
         const act = document.createElement("div");
         act.className = "ss-env-actions";
-        act.appendChild(linkButton("下载 LM Studio", LINKS.lms));
-        act.appendChild(linkButton("运行时说明", LINKS.runtime));
+        act.appendChild(linkButton(S("env_download_lms"), LINKS.lms));
+        act.appendChild(linkButton(S("env_runtime_docs"), LINKS.runtime));
         body.appendChild(act);
     } else {
         const backend = backends[0];
-        body.appendChild(envLine("ok", "运行时", `${backend.name}${backend.cuda ? "（CUDA）" : "（CPU）"}`));
+        body.appendChild(envLine("ok", S("env_row_runtime"),
+            `${backend.name}${backend.cuda ? S("env_cuda") : S("env_cpu")}`));
 
         if (!visual.length) {
-            body.appendChild(envLine("bad", "模型", models.length ? "找到模型但没有视觉编码器" : "未找到 EmbeddingGemma 2"));
+            body.appendChild(envLine("bad", S("env_row_model"),
+                models.length ? S("env_model_no_mmproj") : S("env_model_missing")));
             const warn = document.createElement("div");
             warn.className = "ss-env-warn";
-            warn.textContent = models.length
-                ? "找到的模型只有文本塔，缺少 mmproj 视觉编码器，无法处理图像。请把同一仓库里的 mmproj 文件一起下载到模型目录。"
-                : "需要 EmbeddingGemma 2 的 GGUF：文本塔（embeddinggemma-2-*.gguf）+ 视觉编码器（mmproj-*.gguf），"
-                    + "两个都放在 LM Studio 的模型目录下即可被识别。";
+            warn.textContent = models.length ? S("env_mmproj_hint") : S("env_model_hint");
             body.appendChild(warn);
             const act = document.createElement("div");
             act.className = "ss-env-actions";
-            act.appendChild(linkButton("前往 HuggingFace 下载", LINKS.model));
+            act.appendChild(linkButton(S("env_download_model"), LINKS.model));
             body.appendChild(act);
         } else {
             const model = visual[0];
-            body.appendChild(envLine("ok", "模型", baseName(model.text)));
-            body.appendChild(envLine("ok", "视觉编码器", baseName(model.mmproj)));
+            body.appendChild(envLine("ok", S("env_row_model"), baseName(model.text)));
+            body.appendChild(envLine("ok", S("env_row_vision"), baseName(model.mmproj)));
         }
 
         const info = getServerInfo();
         body.appendChild(info
-            ? envLine("ok", "服务", `127.0.0.1:${info.port}${info.adopted ? "（复用已运行实例）" : ""}`)
-            : envLine("wait", "服务", "首次编码或检索时启动"));
-        body.appendChild(envLine("ok", "预处理", `${preprocVersion()} · 新目录默认 ${getTokenBudget()} token/张`));
-        body.appendChild(envLine("ok", "文本任务",
-            `${taskLabelOf(getTextTaskId(), getCustomTaskName(), true) || getTextTaskId()} · 只作用于文本索引`));
+            ? envLine("ok", S("env_row_service"), `127.0.0.1:${info.port}${info.adopted ? S("env_service_adopted") : ""}`)
+            : envLine("wait", S("env_row_service"), S("env_service_idle")));
+        body.appendChild(envLine("ok", S("env_row_preproc"),
+            S("env_preproc_value").replace("{v}", preprocVersion()).replace("{n}", String(getTokenBudget()))));
+        body.appendChild(envLine("ok", S("env_row_task"),
+            S("env_task_value").replace("{name}", taskLabelOf(getTextTaskId(), getCustomTaskName(), true) || getTextTaskId())));
     }
 
     // 有问题就自动展开；正常时收成一行
     body.hidden = status === "ok";
-    toggle.textContent = body.hidden ? "详情" : "收起";
+    toggle.textContent = body.hidden ? S("env_details") : S("env_collapse");
 }
 
 async function recheckEnv() {
     const body = $("ss_env_body");
     const sum = $("ss_env_summary");
     $("ss_env_dot").className = "ss-dot wait";
-    sum.textContent = "正在检测…";
+    sum.textContent = S("env_checking");
     $("ss_env_toggle").hidden = true;
     body.hidden = true;
     body.innerHTML = "";
@@ -290,10 +307,10 @@ async function recheckEnv() {
     } catch (e) {
         state.env = null;
         $("ss_env_dot").className = "ss-dot bad";
-        sum.textContent = "检测失败";
+        sum.textContent = S("env_failed");
         body.hidden = false;
         body.innerHTML = "";
-        body.appendChild(envLine("bad", "检测失败", errText(e)));
+        body.appendChild(envLine("bad", S("env_failed"), errText(e)));
         return;
     }
     renderEnv();
@@ -311,18 +328,18 @@ function showLaunchError(msg) {
     wrap.className = "ss-env-warn";
     wrap.style.whiteSpace = "pre-wrap";
     wrap.style.wordBreak = "break-all";
-    wrap.textContent = "启动失败：" + text;
+    wrap.textContent = S("launch_failed") + text;
 
     const act = document.createElement("div");
     act.className = "ss-env-actions";
     const btn = document.createElement("button");
     btn.className = "btn compact";
-    btn.textContent = "复制错误信息";
+    btn.textContent = S("copy_error");
     btn.addEventListener("click", async () => {
         try {
-            await Neutralino.clipboard.writeText("语义搜索后端启动失败：\n" + text);
-            toast("已复制到剪贴板");
-        } catch (e) { toast("复制失败", true); }
+            await Neutralino.clipboard.writeText(S("copy_error_prefix") + "\n" + text);
+            toast(S("copied"));
+        } catch (e) { toast(S("copy_failed"), true); }
     });
     act.appendChild(btn);
     wrap.appendChild(act);
@@ -336,15 +353,20 @@ async function ensureBackendReady() {
     if (serverAlive()) return true;
     const env = state.env;
     if (!env || !env.ok) {
-        const reasons = { no_lms: "未安装 LM Studio", no_backend: "缺少 llama.cpp 运行时", no_model: "未找到 embeddinggemma 模型", no_mmproj: "模型缺少 mmproj 视觉编码器" };
-        const msg = reasons[env && env.reason] || "运行环境未就绪";
+        const reasons = {
+            no_lms: S("env_no_lms"),
+            no_backend: S("env_no_runtime"),
+            no_model: S("env_no_model_short"),
+            no_mmproj: S("env_no_mmproj_short"),
+        };
+        const msg = reasons[env && env.reason] || S("env_not_ready");
         showLaunchError(msg);
         throw new Error(msg);
     }
     const backend = env.backends[0];
     const model = env.models.find((m) => m.mmproj);
 
-    toast("正在连接后端（已在运行的实例会直接复用；首次加载模型需要十几秒）…");
+    toast(S("connecting"));
     try {
         // CUDA 后端的 cudart/cublas 只在 vendor 目录里，必须进 PATH，否则进程 0xC0000135 秒退
         await ensureServer({ backend, vendor: await findVendor(env.lmsDir, backend), model });
@@ -356,11 +378,11 @@ async function ensureBackendReady() {
             showLaunchError(errText(e));
             throw e;
         }
-        toast("CUDA 后端启动失败，改用 CPU 后端重试（会慢很多）…", true);
+        toast(S("cuda_fallback"), true);
         try {
             await ensureServer({ backend: cpu, vendor: "", model });
         } catch (e2) {
-            showLaunchError(errText(e) + "\n\n—— 改用 CPU 后端后仍失败 ——\n" + errText(e2));
+            showLaunchError(errText(e) + "\n\n" + S("cuda_failed") + "\n" + errText(e2));
             throw e2;
         }
     }
@@ -457,7 +479,7 @@ function renderFolders() {
     if (!state.folders.length) {
         const d = document.createElement("div");
         d.className = "ss-root-empty";
-        d.textContent = "还没有目录：点下面的「+ 添加目录」新增一行，路径可直接输入，也可点行首 📁 选择。";
+        d.textContent = S("empty_folders");
         box.appendChild(d);
         return;
     }
@@ -468,7 +490,7 @@ function renderFolders() {
 
         // 第 1 列：📁 走系统目录选择（与相似图查找的目录表同款）
         row.appendChild(dirPickButton(async (dir) => {
-            if (state.busy) { toast("正在忙，稍后再试"); return; }
+            if (state.busy) { toast(S("busy_now")); return; }
             try { await changeFolderDir(f, dir); } catch (e) { toast(errText(e), true); }
         }, f.dir));
 
@@ -477,7 +499,7 @@ function renderFolders() {
         input.type = "text";
         input.className = "ss-path-input";
         input.value = f.dir;
-        input.title = "目录路径（可直接编辑，回车生效）";
+        input.title = S("path_title");
         input.spellcheck = false;
         input.autocomplete = "off";
         let committing = false;
@@ -501,7 +523,7 @@ function renderFolders() {
         // 每个目录独立档位：不同目录可以不同精度，切换只重建这一个
         const sel = document.createElement("select");
         sel.className = "ss-folder-budget";
-        sel.title = "这个目录的编码精度（token 预算）。切换只会重建这个目录，其它目录不受影响。";
+        sel.title = S("budget_title");
         for (const b of TOKEN_BUDGETS) {
             const o = document.createElement("option");
             o.value = String(b);
@@ -513,7 +535,7 @@ function renderFolders() {
         sel.addEventListener("change", async () => {
             const b = Number(sel.value);
             if (b === cur) return;
-            if (state.busy) { toast("正在忙，稍后再试"); sel.value = String(cur); return; }
+            if (state.busy) { toast(S("busy_now")); sel.value = String(cur); return; }
             await buildOne(f, b);
         });
         row.appendChild(sel);
@@ -524,20 +546,20 @@ function renderFolders() {
         const docCount = f.textDocs || 0;
         const num = document.createElement("div");
         num.className = "ss-folder-num" + (f.stale ? " ss-folder-bad" : "");
-        num.textContent = f.stale ? "重建" : String(imgCount + docCount);
+        num.textContent = f.stale ? S("stale_rebuild") : String(imgCount + docCount);
         num.title = f.stale
-            ? "模型、预处理或精度档位已变化，这份缓存不可用"
-            : `图片 ${imgCount} 张 · 文档 ${docCount} 个`
-                + (f.textPieces ? `（${f.textPieces} 段）` : "")
-                + (f.textCaps ? ` · caption ${f.textCaps} 条` : "")
-                + (f.bytes ? ` · 缓存 ${fmtBytes(f.bytes)}` : "");
+            ? S("stale_title")
+            : S("num_title").replace("{img}", String(imgCount)).replace("{doc}", String(docCount))
+                + (f.textPieces ? S("num_pieces").replace("{n}", String(f.textPieces)) : "")
+                + (f.textCaps ? S("num_caps").replace("{n}", String(f.textCaps)) : "")
+                + (f.bytes ? S("num_cache").replace("{size}", fmtBytes(f.bytes)) : "");
         row.appendChild(num);
 
         // 启用开关放在行尾：路径最需要宽度，开关是低频操作，放最后不抢视线
         const cb = document.createElement("input");
         cb.type = "checkbox";
         cb.checked = f.enabled;
-        cb.title = "勾选的目录参与检索";
+        cb.title = S("enabled_title");
         cb.addEventListener("change", () => {
             f.enabled = cb.checked;
             state.enabledByDir = state.enabledByDir || {};
@@ -549,14 +571,14 @@ function renderFolders() {
 
         const act = document.createElement("div");
         act.className = "ss-folder-actions";
-        act.appendChild(iconBtn("↻", "只重新编码这个目录", () => buildOne(f)));
-        act.appendChild(iconBtn("✕", "删除这个目录的缓存（不删原文件）", async () => {
-            if (!confirm(`删除这个目录的缓存？\n${f.dir}\n\n只删向量缓存，不删原文件。`)) return;
+        act.appendChild(iconBtn("↻", S("act_rebuild"), () => buildOne(f)));
+        act.appendChild(iconBtn("✕", S("act_delete"), async () => {
+            if (!confirm(S("confirm_delete_cache").replace("{dir}", f.dir))) return;
             await removeFolder(f.hash);
             state.cache = null;
             invalidateTextIndex();
             await refreshFolders();
-            toast("已删除该目录的缓存");
+            toast(S("cache_deleted"));
         }, true));
         row.appendChild(act);
 
@@ -564,7 +586,7 @@ function renderFolders() {
         const grip = document.createElement("span");
         grip.className = "ss-drag-handle";
         grip.textContent = "⋮⋮";
-        grip.title = "按住拖动可调整目录顺序";
+        grip.title = S("grip_title");
         grip.setAttribute("aria-hidden", "true");
         row.appendChild(grip);
 
@@ -594,11 +616,11 @@ function dirPickButton(onPick, defaultPath = "") {
     b.type = "button";
     b.className = "btn compact ss-dir-pick";
     b.textContent = "📁";
-    b.title = defaultPath ? "更换目录（系统选择框，从当前目录开始）" : "选择目录（系统选择框）";
-    b.setAttribute("aria-label", "选择目录");
+    b.title = defaultPath ? S("pick_change_from_cur") : S("pick_dir");
+    b.setAttribute("aria-label", S("pick_dir_label"));
     b.addEventListener("click", async () => {
         let dir = "";
-        try { dir = await showFolderDialog("选择目录", defaultPath); } catch (e) { /* 取消 */ }
+        try { dir = await showFolderDialog(S("pick_dir_dialog"), defaultPath); } catch (e) { /* 取消 */ }
         if (dir) await onPick(dir);
     });
     return b;
@@ -624,14 +646,14 @@ function addDraftRow() {
         if (!d) return;                       // 空着就留在草稿态，不报错
         settled = true;
         if (dirTaken(d)) {
-            toast("这个目录已经在列表里了");
+            toast(S("dir_exists"));
             settled = false;
             input.value = "";
             input.focus();
             return;
         }
         if (!(await isDirPath(d))) {
-            toast("路径不存在、不是目录或无访问权限", true);
+            toast(S("dir_invalid"), true);
             settled = false;
             input.focus();
             return;
@@ -642,7 +664,7 @@ function addDraftRow() {
             const last = state.folders[state.folders.length - 1];
             await addFolder(d, (last && last.budget) || getTokenBudget());
             await refreshFolders();      // applyFolderOrder 会把它补到末尾
-            toast("已添加，点「编码 / 更新缓存」生成向量");
+            toast(S("added"));
         } catch (e) {
             settled = false;
             toast(errText(e), true);
@@ -657,7 +679,7 @@ function addDraftRow() {
     const input = document.createElement("input");
     input.type = "text";
     input.className = "ss-path-input";
-    input.placeholder = "粘贴或输入文件夹路径，回车添加";
+    input.placeholder = S("draft_placeholder");
     input.spellcheck = false;
     input.autocomplete = "off";
     input.addEventListener("keydown", (e) => {
@@ -684,9 +706,9 @@ async function changeFolderDir(entry, rawDir) {
     if (!d) return false;
     const oldKey = dirKey(entry.dir);
     if (dirKey(d) === oldKey) return false;
-    if (dirTaken(d, entry.hash)) { toast("这个目录已经在列表里了"); return false; }
-    if (!(await isDirPath(d))) { toast("路径不存在、不是目录或无访问权限", true); return false; }
-    if (!confirm(`把这个条目的目录改为：\n${d}\n\n原目录的向量缓存会被删除（不删原文件），新目录需要重新编码。`)) return false;
+    if (dirTaken(d, entry.hash)) { toast(S("dir_exists")); return false; }
+    if (!(await isDirPath(d))) { toast(S("dir_invalid"), true); return false; }
+    if (!confirm(S("confirm_change_dir").replace("{dir}", d))) return false;
     await addFolder(d, entry.budget || getTokenBudget());
     await removeFolder(entry.hash);
     delete (state.enabledByDir || {})[oldKey];
@@ -697,7 +719,7 @@ async function changeFolderDir(entry, rawDir) {
     invalidateTextIndex();
     saveSettings();
     await refreshFolders();
-    toast("目录已更换，点「编码 / 更新缓存」生成向量");
+    toast(S("changed"));
     return true;
 }
 
@@ -707,7 +729,7 @@ function iconBtn(text, title, onClick, danger = false) {
     b.textContent = text;
     b.title = title;
     b.addEventListener("click", async () => {
-        if (state.busy) { toast("正在忙，稍后再试"); return; }
+        if (state.busy) { toast(S("busy_now")); return; }
         try { await onClick(); } catch (e) { toast(errText(e), true); }
     });
     return b;
@@ -737,10 +759,10 @@ async function buildOne(folder, budget) {
             force: folder.stale,
             onProgress: (p) => {
                 if (p.phase === "scan") {
-                    showProgress(`扫描 ${p.done}/${p.total}`, p.total ? p.done / p.total * 0.15 : 0);
+                    showProgress(S("progress_scan").replace("{done}", String(p.done)).replace("{total}", String(p.total)), p.total ? p.done / p.total * 0.15 : 0);
                 } else if (p.phase === "encode") {
                     const r = 0.15 + (p.done / Math.max(1, p.total)) * 0.85;
-                    showProgress(`编码 ${p.done}/${p.total}`, r);
+                    showProgress(S("progress_encode").replace("{done}", String(p.done)).replace("{total}", String(p.total)), r);
                     const cur = $("ss_progress_cur");
                     cur.hidden = false;
                     cur.textContent = p.path || "";
@@ -749,8 +771,9 @@ async function buildOne(folder, budget) {
         });
         state.cache = null;
         await refreshFolders();
-        const prefix = changed ? `已切到 ${budget}t · ` : "";
-        toast(`${prefix}完成：新增 ${res.added}，移除 ${res.removed}${res.failed ? `，失败 ${res.failed}` : ""}`);
+        const prefix = changed ? S("switched_budget").replace("{b}", String(budget)) : "";
+        toast(S("build_done").replace("{prefix}", prefix).replace("{a}", String(res.added)).replace("{r}", String(res.removed))
+            + (res.failed ? S("build_done_failed").replace("{n}", String(res.failed)) : ""));
     } finally {
         state.busy = false;
         hideProgress();
@@ -760,7 +783,7 @@ async function buildOne(folder, budget) {
 // 编码所有勾选目录，并在需要时顺带更新文本缓存
 async function buildAll() {
     const targets = state.folders.filter((f) => f.enabled);
-    if (!targets.length) { toast("没有勾选的目录"); return; }
+    if (!targets.length) { toast(S("no_enabled")); return; }
     await ensureBackendReady();
     state.busy = true;
     // 分段耗时累计：预处理（读盘/解码/缩放）与推理（GPU）是流水线重叠跑的，
@@ -774,10 +797,16 @@ async function buildAll() {
                 force: f.stale,
                 onProgress: (p) => {
                     if (p.phase === "scan") {
-                        showProgress(`(${i + 1}/${targets.length}) 扫描 ${p.done}/${p.total}`, (i + p.done / Math.max(1, p.total) * 0.2) / targets.length);
+                        showProgress(S("progress_multi_scan")
+                            .replace("{i}", String(i + 1)).replace("{n}", String(targets.length))
+                            .replace("{done}", String(p.done)).replace("{total}", String(p.total)),
+                            (i + p.done / Math.max(1, p.total) * 0.2) / targets.length);
                     } else if (p.phase === "encode") {
                         const within = p.total ? p.done / p.total : 1;
-                        showProgress(`(${i + 1}/${targets.length}) 编码 ${p.done}/${p.total}`, (i + 0.2 + within * 0.8) / targets.length);
+                        showProgress(S("progress_multi_encode")
+                            .replace("{i}", String(i + 1)).replace("{n}", String(targets.length))
+                            .replace("{done}", String(p.done)).replace("{total}", String(p.total)),
+                            (i + 0.2 + within * 0.8) / targets.length);
                         const cur = $("ss_progress_cur");
                         cur.hidden = false;
                         cur.textContent = p.path || "";
@@ -791,11 +820,11 @@ async function buildAll() {
         // 文本索引独立维护：caption 与纯文本文件都在这里。
         // 不依赖图像缓存，所以不管有没有勾"只比对 caption"都做一次增量检查；
         // 失败（比如目录里没有可编码文本）不该拖累刚落好的图像缓存。
-        showProgress("更新文本索引…", 0.95);
+        showProgress(S("progress_text_index"), 0.95);
         try {
             const t = await buildTextCache(targets.map((f) => f.dir), {
                 ragLen: state.ragLen,
-                onProgress: (p) => showProgress(`文本 ${p.done}/${p.total}`, 0.95),
+                onProgress: (p) => showProgress(S("progress_text").replace("{done}", String(p.done)).replace("{total}", String(p.total)), 0.95),
             });
             if (t) console.log("[semantic] 文本索引：", t);
         } catch (e) {
@@ -817,28 +846,30 @@ function showPerfSummary(agg) {
     const sec = (ms) => (ms / 1000).toFixed(1) + "s";
     const scanMs = agg.list + agg.stat;
     console.log("[semantic] 耗时分布(ms)", agg);
-    const prep = `预处理 ${sec(agg.prepare)}（读 ${sec(agg.read || 0)} / 解码 ${sec(agg.decode || 0)} / 缩放编码 ${sec((agg.scale || 0) + (agg.jpeg || 0))}）`;
-    toast(`缓存已更新 · ${prep} · 推理 ${sec(agg.infer)} · 扫描 ${sec(scanMs)} · 落盘 ${sec(agg.pack + agg.save)}`);
+    const prep = S("perf_prep")
+        .replace("{total}", sec(agg.prepare)).replace("{read}", sec(agg.read || 0))
+        .replace("{decode}", sec(agg.decode || 0)).replace("{scale}", sec((agg.scale || 0) + (agg.jpeg || 0)));
+    toast(S("perf_done").replace("{prep}", prep).replace("{infer}", sec(agg.infer))
+        .replace("{scan}", sec(scanMs)).replace("{save}", sec(agg.pack + agg.save)));
 }
 
 async function updateTextStats() {
     try {
         const s = await textCacheStats();
         const el = $("ss_text_stats");
-        if (!s.count) { el.textContent = "无"; el.title = ""; return; }
+        if (!s.count) { el.textContent = S("text_none"); el.title = ""; return; }
         const bits = [];
-        if (s.caps) bits.push(`${s.caps} 条 caption`);
-        if (s.docFiles) bits.push(`${s.docFiles} 个文档（${s.pieces} 片）`);
-        const name = taskLabelOf(s.taskId, s.taskName, true) || "未知前缀";
+        if (s.caps) bits.push(S("text_caps").replace("{n}", String(s.caps)));
+        if (s.docFiles) bits.push(S("text_docs").replace("{n}", String(s.docFiles)).replace("{p}", String(s.pieces)));
+        const name = taskLabelOf(s.taskId, s.taskName, true) || S("unknown_prefix");
         // 索引空间属于索引本身：与左栏选择不一致时照样能检索，只是重建之后才会换空间
         if (!s.spaceOk) {
-            el.textContent = `${bits.join(" · ")} · 按「${name}」建`;
-            el.title = `文本索引按「${name}」的文档前缀生成（共 ${s.count} 条），与当前选择的索引空间不同，`
-                + "检索会沿用它自己的前缀；点「编码 / 更新缓存」才会按当前任务重建。";
+            el.textContent = `${bits.join(" · ")} · ${S("text_built_by").replace("{name}", name)}`;
+            el.title = S("text_other_space_title").replace("{name}", name).replace("{n}", String(s.count));
             return;
         }
         el.textContent = `${bits.join(" · ")} · ${fmtBytes(s.bytes)}`;
-        el.title = `文本索引共 ${s.count} 条向量 · 按「${name}」建`;
+        el.title = S("text_title").replace("{n}", String(s.count)).replace("{name}", name);
     } catch (e) {
         $("ss_text_stats").textContent = "—";
     }
@@ -850,16 +881,16 @@ function updateTaskHint() {
     if (!el) return;
     const id = getTextTaskId();
     if (id === "custom") {
-        el.textContent = "查询与文档同用自定义前缀 · 独立空间，切换需重建。";
+        el.textContent = S("task_custom");
         el.title = getTaskPrefixes("custom").query;
         return;
     }
-    const t = TEXT_TASKS.find((x) => x.id === id) || TEXT_TASKS[0];
+    const task = TEXT_TASKS.find((x) => x.id === id) || TEXT_TASKS[0];
     // 官方两族的差别就在文档端：检索系四类共用同一条文档模板，对称任务各用各的
-    el.textContent = t.family === "retrieval"
-        ? `查询按「${t.short}」写法 · 文档端与检索系共用，换写法不用重建。`
-        : `两侧同用「${t.short}」前缀 · 独立空间，切换需重建。`;
-    el.title = `查询：${t.query}\n文档：${t.doc}\n${t.hint}`;
+    el.textContent = (task.family === "retrieval" ? S("task_retrieval") : S("task_symmetric"))
+        .replace("{short}", taskShortOf(task.id));
+    el.title = S("task_title")
+        .replace("{q}", task.query).replace("{d}", task.doc).replace("{hint}", taskHintOf(task.id));
 }
 
 // ---------------------------------------------------------------- 检索索引
@@ -992,32 +1023,17 @@ function unitVec(vec, dim) {
 // 维度不符说明索引和模型对不上，继续算只会得到一堆不可比的分数
 function unitVecFor(vec, dim) {
     if (vec.length !== dim) {
-        throw new Error(`向量维度不一致（查询 ${vec.length} / 索引 ${dim}），请重新编码目录`);
+        throw new Error(S("err_dim_mismatch").replace("{q}", String(vec.length)).replace("{total}", String(dim)));
     }
     return unitVec(vec, dim);
 }
 
 /**
  * 按余弦相似度打分并取前 N；阈值为 0 表示不设限，只按排序取。
- * 查询向量归一化一次，库里每条的 1/||v|| 已预先算好，内层只剩点积。
+ * 单查询就是"融合"权重全给同一条的特例，直接复用 rankFused —— 打分口径只有一处实现。
  */
 function rank(queryVec, index, threshold, topk) {
-    const { paths, flat, norms, dim, count } = index;
-    if (!count || !dim) return [];
-    const q = unitVecFor(queryVec, dim);
-
-    const hits = [];
-    for (let i = 0; i < count; i++) {
-        const base = i * dim;
-        let dot = 0;
-        for (let k = 0; k < dim; k++) dot += q[k] * flat[base + k];
-        const s = dot * norms[i];
-        if (threshold > 0 && s < threshold) continue;
-        // idx 是原始下标：文本索引里同一文件可能有多片，聚合时要靠它回查 path/kind/start
-        hits.push({ path: paths[i], score: s, idx: i });
-    }
-    hits.sort((a, b) => b.score - a.score);
-    return hits.slice(0, topk);
+    return rankFused([{ vec: queryVec, w: 1 }], index, threshold, topk);
 }
 
 // ---------------------------------------------------------------- 图文联合检索
@@ -1064,6 +1080,7 @@ function rankFused(parts, group, threshold, topk) {
             s += dot * norms[i] * w;
         }
         if (threshold > 0 && s < threshold) continue;
+        // idx 是原始下标：文本索引里同一文件可能有多片，聚合时要靠它回查 path/kind/start
         hits.push({ path: paths[i], score: s, idx: i });
     }
     hits.sort((a, b) => b.score - a.score);
@@ -1162,7 +1179,7 @@ function resetResults(note, clustered = false) {
 function renderResults(groups, note) {
     const box = resetResults(note);
     if (!groups.length) {
-        box.appendChild(emptyBox("没有超过阈值的结果。\n降低阈值或换一种描述再试。"));
+        box.appendChild(emptyBox(S("empty_results")));
         return;
     }
     for (const g of groups) box.appendChild(buildResultCard(g));
@@ -1172,7 +1189,7 @@ function renderResults(groups, note) {
 function snippetBlock(text, prominent) {
     const sn = document.createElement("div");
     sn.className = "ss-card-snippet" + (prominent ? " prominent" : "");
-    sn.textContent = text || "（这段没有可预览的文本）";
+    sn.textContent = text || S("snippet_empty");
     sn.title = text || "";
     return sn;
 }
@@ -1183,7 +1200,7 @@ function hitsDetails(hits, kind) {
     wrap.className = "ss-hits";
     const btn = document.createElement("button");
     btn.className = "ss-hits-toggle";
-    btn.textContent = `另有 ${hits.length - 1} 段命中 ▾`;
+    btn.textContent = S("hits_more").replace("{n}", String(hits.length - 1));
     const list = document.createElement("div");
     list.className = "ss-hits-list";
     list.hidden = true;
@@ -1203,7 +1220,7 @@ function hitsDetails(hits, kind) {
             ln.className = "ss-hit-line";
             ln.textContent = String(h.line || 1);
             pos.appendChild(ln);
-            pos.title = `原文第 ${h.line || 1} 行 · 从第 ${h.start} 个字符开始`;
+            pos.title = S("hits_pos_title").replace("{line}", String(h.line || 1)).replace("{start}", String(h.start));
         }
         const sc = document.createElement("span");
         sc.className = "ss-hit-score";
@@ -1222,8 +1239,8 @@ function hitsDetails(hits, kind) {
         e.stopPropagation();          // 别把"展开"当成"打开文件"
         list.hidden = !list.hidden;
         btn.textContent = list.hidden
-            ? `另有 ${hits.length - 1} 段命中 ▾`
-            : `收起其它命中 ▴`;
+            ? S("hits_more").replace("{n}", String(hits.length - 1))
+            : S("hits_collapse");
     });
     wrap.appendChild(btn);
     wrap.appendChild(list);
@@ -1299,7 +1316,9 @@ function buildResultCard(g) {
 
     // 单击打开看原图；右键在资源管理器中定位（避免单击就弹资源管理器窗口）
     bindOpen(card, g.path);
-    card.title = `${g.path}\n${g.hits.length > 1 ? `命中 ${g.hits.length} 段\n` : ""}单击打开，右键定位`;
+    card.title = g.path + "\n"
+        + (g.hits.length > 1 ? S("card_hits").replace("{n}", String(g.hits.length)) + "\n" : "")
+        + S("card_open_hint");
     return card;
 }
 
@@ -1312,23 +1331,26 @@ function buildResultCard(g) {
 function renderClusters(res, note) {
     const box = resetResults(note, true);
 
-    if (!res.groups.length) { box.appendChild(emptyBox("没有可分组的内容。")); return; }
+    if (!res.groups.length) { box.appendChild(emptyBox(S("empty_nothing_to_group"))); return; }
 
     // 分类结果每组都有名字，不能再把"单点组"折叠成未归类——那是聚类的处理方式
     if (res.named) {
-        res.groups.forEach((g, i) => box.appendChild(clusterCard(g, g.label, res, g.label === "未匹配" ? false : i < 3)));
+        res.groups.forEach((g, i) => {
+            const label = g.unmatched ? S("unmatched") : g.label;
+            box.appendChild(clusterCard(g, label, res, g.unmatched ? false : i < 3));
+        });
         return;
     }
 
     const multi = res.groups.filter((g) => g.size > 1);
     const singles = res.groups.filter((g) => g.size === 1);
-    if (!multi.length && !singles.length) { box.appendChild(emptyBox("没有可聚类的内容。")); return; }
+    if (!multi.length && !singles.length) { box.appendChild(emptyBox(S("empty_nothing_to_cluster"))); return; }
 
-    multi.forEach((g, i) => box.appendChild(clusterCard(g, `聚类 ${i + 1}`, res, i < 3)));
+    multi.forEach((g, i) => box.appendChild(clusterCard(g, S("cluster_name").replace("{i}", String(i + 1)), res, i < 3)));
     if (singles.length) {
         box.appendChild(clusterCard(
             { size: singles.length, avg: 0, members: singles.flatMap((g) => g.members) },
-            "未归类", res, false,
+            S("unclassified"), res, false,
         ));
     }
 }
@@ -1347,7 +1369,8 @@ function clusterCard(g, label, res, open) {
     title.textContent = label;
     const meta = document.createElement("span");
     meta.className = "ss-cluster-meta";
-    meta.textContent = `${g.size} 项` + (g.avg ? ` · 平均相似度 ${g.avg.toFixed(3)}` : "");
+    meta.textContent = S("cluster_meta").replace("{n}", String(g.size))
+        + (g.avg ? S("cluster_avg").replace("{v}", g.avg.toFixed(3)) : "");
     head.appendChild(caret);
     head.appendChild(title);
     head.appendChild(meta);
@@ -1377,7 +1400,7 @@ function clusterCard(g, label, res, open) {
     if (g.members.length > MAX_SHOW) {
         const more = document.createElement("div");
         more.className = "ss-cluster-more";
-        more.textContent = `…另有 ${g.members.length - MAX_SHOW} 项`;
+        more.textContent = S("cluster_more").replace("{n}", String(g.members.length - MAX_SHOW));
         body.appendChild(more);
     }
 
@@ -1412,7 +1435,7 @@ function textClusterItem(path, it) {
     cell.title = path;
     const sn = document.createElement("div");
     sn.className = "ss-cluster-snip";
-    sn.textContent = it.p || "（无预览）";
+    sn.textContent = it.p || S("item_no_preview");
     const nm = document.createElement("div");
     nm.className = "ss-cluster-path";
     nm.textContent = baseName(path) + (it.kind === "doc" && it.start ? ` · @${it.start}` : "");
@@ -1424,11 +1447,11 @@ function textClusterItem(path, it) {
 
 // ---------------------------------------------------------------- 检索
 
-const NO_INDEX_MSG = "索引为空：先编码目录，或勾选「只比对文本索引」";
+const NO_INDEX_MSG = () => S("no_index");
 
 async function searchByText(q) {
     const text = String(q || "").trim();
-    if (!text) { toast("请输入描述"); return; }
+    if (!text) { toast(S("need_query")); return; }
     await ensureBackendReady();
     const index = await buildIndex();
     if (!index.count) {
@@ -1437,19 +1460,20 @@ async function searchByText(q) {
         return;
     }
 
-    showProgress("正在编码查询…", 0.3);
+    showProgress(S("progress_encode_query"), 0.3);
     try {
         // 文本找图是跨模态检索：图像向量不带前缀，查询侧固定用检索前缀。
         // 左栏的任务选择只作用于文本索引，不参与这里 —— 否则拿「聚类/分类」
         // 前缀去编码一条找图查询，分数会整体偏低。
         const [vec] = await embedTexts([retrievalQueryText(text)]);
-        if (!vec) throw new Error("查询文本编码失败");
-        showProgress("正在比对…", 0.7);
+        if (!vec) throw new Error(S("err_query_embed"));
+        showProgress(S("progress_compare"), 0.7);
         await sleep(0);
         // 文本向量只有一个，各档位共用它（文本本身没有预算概念）
         const hits = rankMixed(() => vec, index, state.thTxtImg, state.topk);
-        const note = `“${text}” · 命中 ${hits.length} / 共 ${index.count} 张（阈值 ${state.thTxtImg}）`;
-        showProgress("完成", 1);
+        const note = S("note_text_to_image").replace("{q}", text).replace("{hits}", String(hits.length))
+            .replace("{total}", String(index.count)).replace("{th}", String(state.thTxtImg));
+        showProgress(S("progress_done"), 1);
         renderResults(groupHits(hits, null), note);
     } finally {
         setTimeout(hideProgress, 200);
@@ -1466,11 +1490,12 @@ async function searchByText(q) {
 async function encodeQueryImage(budgets, path) {
     const vecByBudget = new Map();
     for (let i = 0; i < budgets.length; i++) {
-        if (budgets.length > 1) showProgress(`正在编码查询图… (${i + 1}/${budgets.length})`, 0.3);
+        if (budgets.length > 1) showProgress(S("progress_encode_query_img_n")
+            .replace("{i}", String(i + 1)).replace("{n}", String(budgets.length)), 0.3);
         const [v] = await embedImageBatch([path], budgets[i] || undefined);
         if (v) vecByBudget.set(budgets[i], v);
     }
-    if (!vecByBudget.size) throw new Error("查询图编码失败");
+    if (!vecByBudget.size) throw new Error(S("err_img_embed"));
     return vecByBudget;
 }
 
@@ -1481,19 +1506,20 @@ async function searchByImage(path) {
     if (!path) return;
     await ensureBackendReady();
     const index = await buildIndex();
-    if (!index.count) { toast("索引为空，请先编码目录"); return; }
+    if (!index.count) { toast(S("no_index_short")); return; }
 
-    showProgress("正在编码查询图…", 0.3);
+    showProgress(S("progress_encode_query_img"), 0.3);
     try {
         const budgets = imageBudgets(index);
         const vecByBudget = await encodeQueryImage(budgets, path);
-        showProgress("正在比对…", 0.7);
+        showProgress(S("progress_compare"), 0.7);
         await sleep(0);
         const hits = rankMixed((b) => vecByBudget.get(b), index, state.thImg, state.topk);
         const mixed = budgets.length > 1
-            ? ` · 混合精度 ${budgets.map((b) => `${b || "?"}t`).join("/")}`
+            ? S("mixed_precision").replace("{list}", budgets.map((b) => `${b || "?"}t`).join("/"))
             : "";
-        const note = `以图搜图 · ${baseName(path)} · 命中 ${hits.length} / 共 ${index.count} 张（阈值 ${state.thImg}）${mixed}`;
+        const note = S("note_image_to_image").replace("{name}", baseName(path)).replace("{hits}", String(hits.length))
+            .replace("{total}", String(index.count)).replace("{th}", String(state.thImg)).replace("{mixed}", mixed);
         state.lastQueryImage = path;
         renderResults(groupHits(hits, null), note);
     } finally {
@@ -1517,27 +1543,28 @@ async function searchImageToText(path) {
     await ensureBackendReady();
     const index = await captionIndex();
     if (!index || !index.count) {
-        toast("文本索引为空：目录里没有 caption 或可读文本文件", true);
+        toast(S("text_index_empty"), true);
         return;
     }
 
-    showProgress("正在编码查询图…", 0.35);
+    showProgress(S("progress_encode_query_img"), 0.35);
     try {
         // 文本索引按当前档位编码，查询图也用同一档位，基准才一致
         const [vec] = await embedImageBatch([path]);
-        if (!vec) throw new Error("查询图编码失败");
-        showProgress("正在比对…", 0.7);
+        if (!vec) throw new Error(S("err_img_embed"));
+        showProgress(S("progress_compare"), 0.7);
         await sleep(0);
 
         // 先取全部命中再按文件聚合：一个文档切成几十片时，先截断会被同一文件霸榜
         const raw = rank(vec, index, state.thTxt, index.count);
         const groups = groupHits(raw, index.items);
         const hits = groups.slice(0, state.topk);
-        const folded = raw.length > groups.length ? ` · 折叠 ${raw.length - groups.length} 个片段` : "";
+        const folded = raw.length > groups.length ? S("folded").replace("{n}", String(raw.length - groups.length)) : "";
         state.lastQueryImage = path;
         renderResults(
             hits,
-            `以图搜文 · ${baseName(path)} · ${hits.length} 个文件 / 共 ${groups.length} 个对象（阈值 ${state.thTxt}）${folded}`,
+            S("note_image_to_text").replace("{name}", baseName(path)).replace("{hits}", String(hits.length))
+                .replace("{total}", String(groups.length)).replace("{th}", String(state.thTxt)).replace("{folded}", folded),
         );
     } finally {
         setTimeout(hideProgress, 200);
@@ -1566,14 +1593,14 @@ async function searchHybrid(text, path) {
         const ti = await captionIndex();
         if (ti && ti.count) { index = ti; source = "text"; }
     }
-    if (!index) { toast(NO_INDEX_MSG, true); return; }
+    if (!index) { toast(NO_INDEX_MSG(), true); return; }
 
-    showProgress("正在编码文字…", 0.25);
+    showProgress(S("progress_encode_text"), 0.25);
     try {
         const [textVec] = await embedTexts([
             (source === "text" ? queryPrefixFor(index) : retrievalQueryText(text)) + text,
         ]);
-        if (!textVec) throw new Error("文字编码失败");
+        if (!textVec) throw new Error(S("err_text_embed"));
 
         // 图像索引按档位分别编码查询图（同档位比才公平）；文本索引只要一条当前档位的向量
         const budgets = source === "image" ? imageBudgets(index) : [getTokenBudget()];
@@ -1589,7 +1616,7 @@ async function searchHybrid(text, path) {
         ]);
         const th = fusedTh([{ w: 0.5, th: thImg }, { w: 0.5, th: thTxt }]);
 
-        showProgress("正在比对…", 0.7);
+        showProgress(S("progress_compare"), 0.7);
         await sleep(0);
 
         // 先在全部命中上做文件级聚合再截断：一个文档切成几十片时，先截 topk 会被同一文件霸榜
@@ -1598,14 +1625,15 @@ async function searchHybrid(text, path) {
             : rankFused(makeParts(vecByBudget.get(budgets[0])), index, th, index.count);
         const groups = groupHits(raw, index.items);
         const hits = source === "image" ? groups : groups.slice(0, state.topk);
-        const folded = source === "image" ? "" : ` · 折叠 ${raw.length - groups.length} 个片段`;
-        const scale = source === "image"
-            ? `${hits.length} 张 / 共 ${index.count} 张`
-            : `${hits.length} 个文件 / 共 ${groups.length} 个对象`;
+        const folded = source === "image" ? "" : S("folded").replace("{n}", String(raw.length - groups.length));
+        const scale = (source === "image" ? S("scope_images") : S("scope_docs"))
+            .replace("{hits}", String(hits.length))
+            .replace("{total}", String(source === "image" ? index.count : groups.length));
         state.lastQueryImage = path;
         renderResults(
             hits,
-            `图文同搜 · “${text}” + ${baseName(path)} · ${scale}（各半融合，阈值 ${th.toFixed(2)}）${folded}`,
+            S("note_hybrid").replace("{q}", text).replace("{name}", baseName(path)).replace("{scale}", scale)
+                .replace("{th}", th.toFixed(2)).replace("{folded}", folded),
         );
     } finally {
         setTimeout(hideProgress, 200);
@@ -1617,7 +1645,7 @@ async function searchHybrid(text, path) {
  * 只有图时有一条退路：勾了「只比对文本索引」或目录里根本没有图像向量，就改走「以图搜文」。
  */
 async function runSearch() {
-    if (state.busy) { toast("正在编码，请稍候"); return; }
+    if (state.busy) { toast(S("busy_encoding")); return; }
     const text = $("ss_query").value.trim();
     const img = state.lastQueryImage;
     try {
@@ -1630,7 +1658,7 @@ async function runSearch() {
             return;
         }
         if (!text) {
-            toast("输入描述，或点搜索框里的图片图标选一张图");
+            toast(S("need_input"));
             $("ss_query").focus();
             return;
         }
@@ -1654,33 +1682,35 @@ function queryPrefixFor(index) {
 // 文本检索的另一条路：直接比对 caption / 文档向量（不依赖图像缓存）
 async function searchByCaption(q) {
     const text = String(q || "").trim();
-    if (!text) { toast("请输入描述"); return; }
+    if (!text) { toast(S("need_query")); return; }
     await ensureBackendReady();
     // 只查已勾选目录的条目：文本索引是全局单份，未勾选目录的条目会混进来
     const index = await captionIndex();
     if (!index || !index.count) {
-        toast("文本索引为空：目录里没有 caption 或可读文本文件", true);
+        toast(S("text_index_empty"), true);
         return;
     }
 
-    showProgress("正在编码查询…", 0.4);
+    showProgress(S("progress_encode_query"), 0.4);
     try {
         // 前缀由索引空间 + 当前查询写法决定，见 queryPrefixFor()
         const [vec] = await embedTexts([queryPrefixFor(index) + text]);
-        if (!vec) throw new Error("查询文本编码失败");
+        if (!vec) throw new Error(S("err_query_embed"));
         // 先取全部命中（不截断），做文件级聚合后再截：
         // 一个文档切了 20 片时，若先截 top50 再聚合，容易出现"同一文件的十几片霸榜"。
         const raw = rank(vec, index, state.thTxt, index.count);
         const groups = groupHits(raw, index.items);
         const hits = groups.slice(0, state.topk);
         const pieces = raw.length;
-        const extra = pieces > groups.length ? ` · 折叠 ${pieces - groups.length} 个片段` : "";
+        const extra = pieces > groups.length ? S("folded").replace("{n}", String(pieces - groups.length)) : "";
         const byTask = index.taskMismatch
-            ? ` · 索引按「${taskLabelOf(index.taskId, index.taskName, true) || "旧前缀"}」建`
+            ? S("built_by").replace("{name}", taskLabelOf(index.taskId, index.taskName, true) || S("old_prefix"))
             : "";
         renderResults(
             hits,
-            `“${text}” · 文本检索 · ${hits.length} 个文件 / 共 ${groups.length} 个对象（阈值 ${state.thTxt}）${extra}${byTask}`,
+            S("note_text_search").replace("{q}", text).replace("{hits}", String(hits.length))
+                .replace("{total}", String(groups.length)).replace("{th}", String(state.thTxt))
+                .replace("{extra}", extra).replace("{byTask}", byTask),
         );
     } finally {
         setTimeout(hideProgress, 200);
@@ -1700,14 +1730,14 @@ async function pickAnalysisIndex() {
             return {
                 index: g,
                 source: "image",
-                extra: img.groups.length > 1 ? ` · 仅 ${g.budget || "?"}t 档` : "",
+                extra: img.groups.length > 1 ? S("only_budget").replace("{b}", String(g.budget || "?")) : "",
             };
         }
     }
     // 文本索引同样只取已勾选目录的部分，否则聚类/分类会把没勾选的目录也带进来
     const t = await captionIndex();
     if (!t || !t.count) return { index: null, source: "", extra: "" };
-    return { index: t, source: "text", extra: " · 文本索引" };
+    return { index: t, source: "text", extra: S("text_index_suffix") };
 }
 
 /**
@@ -1716,8 +1746,8 @@ async function pickAnalysisIndex() {
  */
 function rebuildHint(index, source, taskId, taskLabel) {
     if (source !== "text" || index.taskId === taskId) return "";
-    const name = taskLabelOf(index.taskId, index.taskName, true) || "旧前缀";
-    return `（索引按「${name}」建，换「${taskLabel}」任务重建更准）`;
+    const name = taskLabelOf(index.taskId, index.taskName, true) || S("old_prefix");
+    return S("rebuild_hint").replace("{name}", name).replace("{task}", taskLabel);
 }
 
 /**
@@ -1725,27 +1755,29 @@ function rebuildHint(index, source, taskId, taskLabel) {
  * 文本索引直接聚，但要提示任务类型——用「聚类」前缀重建过的索引聚出来最干净。
  */
 async function runCluster() {
-    if (state.busy) { toast("正在编码，请稍候"); return; }
+    if (state.busy) { toast(S("busy_encoding")); return; }
     state.busy = true;
-    showProgress("准备聚类…", 0.05);
+    showProgress(S("progress_prepare_cluster"), 0.05);
     try {
         await ensureBackendReady();
         const { index, source, extra } = await pickAnalysisIndex();
-        if (!index) { toast(NO_INDEX_MSG, true); return; }
+        if (!index) { toast(NO_INDEX_MSG(), true); return; }
 
         const th = state.clusterTh;
         const res = await clusterIndex(index, {
             threshold: th,
             onProgress: (p) => showProgress(
-                `聚类 ${p.done}/${p.total} · 已形成 ${p.clusters} 组`,
+                S("progress_cluster").replace("{done}", String(p.done)).replace("{total}", String(p.total))
+                    .replace("{n}", String(p.clusters)),
                 p.total ? 0.1 + (p.done / p.total) * 0.85 : 0.5,
             ),
         });
         res.index = index;
         res.source = source;
         const many = res.groups.filter((g) => g.size > 1);
-        renderClusters(res, `聚类 · ${many.length} 组（${res.count} 项参与，阈值 ${th}）`
-            + (res.truncated ? " · 已抽样" : "") + extra + rebuildHint(index, source, "clustering", "聚类"));
+        renderClusters(res, S("note_cluster").replace("{n}", String(many.length))
+            .replace("{c}", String(res.count)).replace("{th}", String(th))
+            + (res.truncated ? S("sampled") : "") + extra + rebuildHint(index, source, "clustering", S("cluster_label")));
     } catch (e) {
         toast(errText(e), true);
     } finally {
@@ -1773,21 +1805,21 @@ function parseLabels() {
  *   · 图像索引 —— 图像向量本身不带前缀，标签固定用跨模态的检索前缀（与文本找图一致）。
  */
 async function runClassify() {
-    if (state.busy) { toast("正在编码，请稍候"); return; }
+    if (state.busy) { toast(S("busy_encoding")); return; }
     const labels = parseLabels();
     if (labels.length < 2) {
-        toast("先在左栏「分类标签」里填至少两个类别，用逗号分隔，例如：猫, 狗, 风景", true);
+        toast(S("labels_need_two"), true);
         $("ss_labels").focus();
         return;
     }
     state.busy = true;
-    showProgress("准备分类…", 0.05);
+    showProgress(S("progress_prepare_classify"), 0.05);
     try {
         await ensureBackendReady();
         const { index, source, extra } = await pickAnalysisIndex();
-        if (!index) { toast(NO_INDEX_MSG, true); return; }
+        if (!index) { toast(NO_INDEX_MSG(), true); return; }
 
-        showProgress("正在编码类别标签…", 0.15);
+        showProgress(S("progress_encode_labels"), 0.15);
         // 标签必须落在索引所在的空间里，规则与文本检索一致（见 queryPrefixFor）；
         // 图像向量不带前缀，标签固定用跨模态的检索前缀
         const labelPrefix = source === "text"
@@ -1801,21 +1833,21 @@ async function runClassify() {
             if (!v || v.length !== dim) return;
             used.push({ label, vec: unitVec(v, dim) });
         });
-        if (!used.length) throw new Error("类别标签编码失败（维度与索引不一致）");
+        if (!used.length) throw new Error(S("err_label_embed"));
 
         // 低于分类阈值的不硬塞进某一类：宁可进「未匹配」，也不要给用户一个错标签
         const th = state.classifyTh;
         const out = await classifyIndex(index, used, {
             threshold: th,
             onProgress: (p) => showProgress(
-                `分类 ${p.done}/${p.total}`,
+                S("progress_classify").replace("{done}", String(p.done)).replace("{total}", String(p.total)),
                 p.total ? 0.2 + (p.done / p.total) * 0.75 : 0.5,
             ),
         });
         const res = { groups: out.groups, count: out.count, dim, source, index, named: true };
-        renderClusters(res, `分类 · ${used.length} 个标签 · ${out.count} 项参与`
-            + `（最像的标签低于 ${th} 归「未匹配」）${extra}`
-            + rebuildHint(index, source, "classification", "分类"));
+        renderClusters(res, S("note_classify").replace("{n}", String(used.length)).replace("{c}", String(out.count))
+            + S("classify_below").replace("{th}", String(th)) + extra
+            + rebuildHint(index, source, "classification", S("classify_label")));
     } catch (e) {
         toast(errText(e), true);
     } finally {
@@ -1827,6 +1859,11 @@ async function runClassify() {
 // ---------------------------------------------------------------- 界面绑定
 
 // 阈值与条数只影响过滤和截断，已载入的向量索引不受影响，所以改完不重建、只落盘
+//
+// 绑过的条目记在 numberPairs 里（state 键 → 写值函数）：「还原默认值」照着这张表
+// 回写，就不用再抄一遍六个 id，也不会出现两边对不上的情况。
+const numberPairs = new Map();
+
 function bindNumberPair(rangeId, numId, key) {
     const range = $(rangeId);
     const num = $(numId);
@@ -1843,6 +1880,22 @@ function bindNumberPair(rangeId, numId, key) {
     num.value = state[key];
     range.addEventListener("input", () => apply(range.value));
     num.addEventListener("change", () => apply(num.value));
+    numberPairs.set(key, apply);
+}
+
+/** 检索设置的数值项恢复出厂值；任务类型与分类标签不动（换任务等于换索引空间） */
+function resetSearchDefaults() {
+    let ragChanged = false;
+    for (const [key, apply] of numberPairs) {
+        if (!(key in DEFAULTS)) continue;
+        const before = state[key];
+        apply(DEFAULTS[key]);
+        if (key === "ragLen" && state.ragLen !== before) ragChanged = true;
+    }
+    saveSettings();
+    // 切片长度变了，旧片段边界就对不上，得提示重建
+    if (ragChanged) invalidateTextIndex();
+    toast(S(ragChanged ? "reset_done_rebuild" : "reset_done"));
 }
 
 // 搜索框里的查询图槽：同一格内切换两种状态 —— 空着显示图片图标，选好图换成缩略图（带 ✕）
@@ -1859,7 +1912,7 @@ async function setQueryImage(path) {
         icon.hidden = false;
         clear.hidden = true;
         slot.classList.remove("has-img");
-        slot.title = "选一张图片参与检索；也可以再输入文字，两者一起检索";
+        slot.title = S("qimg_slot_title");
         return;
     }
     // 查询图通常在缓存目录之外：单独把它所在目录挂上，缩略图才能直接引用
@@ -1868,7 +1921,7 @@ async function setQueryImage(path) {
     const url = imageUrlOf(path);
     if (url) {
         thumb.src = url;
-        thumb.title = `${path}\n再按「搜索」即用这张图检索（可同时填文字）`;
+        thumb.title = S("qimg_thumb_title").replace("{path}", path);
         thumb.hidden = false;
         icon.hidden = true;
     } else {
@@ -1878,7 +1931,7 @@ async function setQueryImage(path) {
     }
     clear.hidden = false;
     slot.classList.toggle("has-img", !!url);
-    slot.title = `当前查询图：${path}\n点击更换一张`;
+    slot.title = S("qimg_slot_current").replace("{path}", path);
 }
 
 // 选图：拿到路径后先挂到查询图槽，再立刻按当前输入检索一次
@@ -1886,8 +1939,8 @@ async function setQueryImage(path) {
 async function pickImageFlow() {
     let path = "";
     try {
-        const sel = await Neutralino.os.showOpenDialog("选择一张图片", {
-            filters: [{ name: "图片", extensions: ["jpg", "jpeg", "png", "webp", "bmp"] }],
+        const sel = await Neutralino.os.showOpenDialog(S("pick_image_dialog"), {
+            filters: [{ name: S("pick_image_filter"), extensions: ["jpg", "jpeg", "png", "webp", "bmp"] }],
         });
         path = Array.isArray(sel) ? sel[0] : sel;
     } catch (e) { return; }        // 取消
@@ -1900,16 +1953,16 @@ function setupUI() {
     $("ss_add_row").addEventListener("click", addDraftRow);
 
     $("ss_build").addEventListener("click", async () => {
-        if (state.busy) { toast("正在编码，请稍候"); return; }
+        if (state.busy) { toast(S("busy_encoding")); return; }
         try { await buildAll(); } catch (e) { toast(errText(e), true); hideProgress(); }
     });
 
     $("ss_clear_text").addEventListener("click", async () => {
-        if (state.busy) { toast("正在忙"); return; }
+        if (state.busy) { toast(S("busy_still")); return; }
         await clearTextCache();
         invalidateTextIndex();
         await updateTextStats();
-        toast("文本缓存已清空（图像缓存保留）");
+        toast(S("text_cleared"));
     });
 
     $("ss_search").addEventListener("click", runSearch);
@@ -1920,7 +1973,7 @@ function setupUI() {
 
     // 图槽：点击（或键盘空格/回车）= 选 / 换一张图；✕ = 清掉它，槽回到图标状态
     const openPicker = async () => {
-        if (state.busy) { toast("正在编码，请稍候"); return; }
+        if (state.busy) { toast(S("busy_encoding")); return; }
         try { await pickImageFlow(); } catch (e) { toast(errText(e), true); hideProgress(); }
     };
     $("ss_img_slot").addEventListener("click", openPicker);
@@ -1946,7 +1999,7 @@ function setupUI() {
     $("ss_env_toggle").addEventListener("click", () => {
         const body = $("ss_env_body");
         body.hidden = !body.hidden;
-        $("ss_env_toggle").textContent = body.hidden ? "详情" : "收起";
+        $("ss_env_toggle").textContent = body.hidden ? S("env_details") : S("env_collapse");
     });
 
     bindNumberPair("ss_topk_range", "ss_topk", "topk");
@@ -1955,10 +2008,11 @@ function setupUI() {
     bindNumberPair("ss_th_txt_range", "ss_th_txt", "thTxt");
     bindNumberPair("ss_cluster_th_range", "ss_cluster_th", "clusterTh");
     bindNumberPair("ss_rag_len_range", "ss_rag_len", "ragLen");
+    $("ss_reset").addEventListener("click", resetSearchDefaults);
     // 切片长度改了，旧片段边界对不上：丢掉文本视图，提示重建
     $("ss_rag_len").addEventListener("change", () => {
         invalidateTextIndex();
-        toast("RAG 长度已改：点「编码 / 更新缓存」重建文本索引");
+        toast(S("rag_changed"));
     });
 
     // 文本任务：官方 7 类，按"文档向量能不能共用"分成两族，界面上直接分组
@@ -1968,22 +2022,22 @@ function setupUI() {
     const groups = new Map();
     for (const f of TASK_FAMILIES) {
         const g = document.createElement("optgroup");
-        g.label = f.label;
+        g.label = familyLabelOf(f.id);
         taskSel.appendChild(g);
         groups.set(f.id, g);
     }
-    for (const t of TEXT_TASKS) {
+    for (const task of TEXT_TASKS) {
         const o = document.createElement("option");
-        o.value = t.id;
-        o.textContent = t.label;
-        (groups.get(t.family) || taskSel).appendChild(o);
+        o.value = task.id;
+        o.textContent = taskLabelOf(task.id);
+        (groups.get(task.family) || taskSel).appendChild(o);
     }
     const customGroup = document.createElement("optgroup");
-    customGroup.label = "自定义 · 独立前缀（需重建）";
+    customGroup.label = S("task_custom_group");
     taskSel.appendChild(customGroup);
     const customOpt = document.createElement("option");
     customOpt.value = "custom";
-    customOpt.textContent = "自定义任务…";
+    customOpt.textContent = S("task_custom_opt");
     customGroup.appendChild(customOpt);
     taskSel.value = getTextTaskId();
     customInput.value = getCustomTaskName();
@@ -1991,7 +2045,7 @@ function setupUI() {
     updateTaskHint();
 
     const applyTask = async () => {
-        if (state.busy) { taskSel.value = getTextTaskId(); toast("正在编码，稍后再改"); return; }
+        if (state.busy) { taskSel.value = getTextTaskId(); toast(S("task_busy")); return; }
         if (taskSel.value === "custom" && !customInput.value.trim()) {
             customInput.hidden = false;
             customInput.focus();
@@ -2010,10 +2064,10 @@ function setupUI() {
         await updateTextStats();
         const sameSpace = !!prevSpace && prevSpace === docSpaceOf();
         toast(!prevSpace
-            ? "任务已切换：下次「编码 / 更新缓存」会按新前缀建文本索引"
+            ? S("task_done_new")
             : sameSpace
-                ? "查询写法已切换：检索系共用文档向量，不需要重建"
-                : "任务已切换：点「编码 / 更新缓存」按新前缀重建文本索引；在那之前检索仍按旧索引的空间走");
+                ? S("task_done_same")
+                : S("task_done_rebuild"));
     };
     taskSel.addEventListener("change", applyTask);
     customInput.addEventListener("change", applyTask);
@@ -2034,7 +2088,7 @@ function setupUI() {
     capChk.addEventListener("change", () => {
         state.useCaption = capChk.checked;
         saveSettings();
-        if (state.useCaption) toast("已切换为 caption 检索，请点「编码 / 更新缓存」生成文本向量");
+        if (state.useCaption) toast(S("caption_mode_on"));
     });
 
     // 拖拽图片入窗口直接以图搜图
@@ -2050,7 +2104,7 @@ function setupUI() {
         const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
         if (!f) return;
         // WebView 拖入的文件拿不到真实路径，只能提示走按钮选择
-        toast("拖拽拿不到本地路径，请用「以图搜图」按钮选择文件");
+        toast(S("drop_no_path"));
     });
 }
 
@@ -2065,13 +2119,13 @@ export async function initSemanticSearch() {
     await recheckEnv();
     await refreshFolders();
     $("ss_summary").textContent = state.folders.length
-        ? `已缓存 ${state.folders.filter((f) => f.enabled).length} 个目录，点「编码 / 更新缓存」补齐变更`
-        : "尚未检索";
+        ? S("summary_cached_dirs").replace("{n}", String(state.folders.filter((f) => f.enabled).length))
+        : S("not_searched");
 
     // 从主程序带过来的选中图：直接以图搜图，省去再选一次文件
     const seed = new URLSearchParams(window.location.search).get("image");
     if (seed) {
-        $("ss_summary").textContent = `以当前选中的图检索：${baseName(seed)}`;
+        $("ss_summary").textContent = S("summary_seed").replace("{name}", baseName(seed));
         try {
             await setQueryImage(seed);      // 槽里留下缩略图，之后可以重复用
             await searchByImage(seed);

@@ -10,8 +10,9 @@
 //   模型时还会静默回退到当前已加载的 embedding 模型。原生 llama-server 的 /embeddings
 //   才接受 multimodal_data，这是图像通道的唯一入口。
 
-import { pathExists } from "./api.js";
+import { pathExists, readDirSafe } from "./api.js";
 import { canonicalPath as norm, mapLimit, sleep, errText } from "./utils.js";
+import { t as tr } from "./i18n.js";
 import { readRecord, writeRecord, clearRecord, pidName, listenerPid, listeners, killPid, killRecordedServer } from "./semServerRecord.js";
 
 const PORT_BASE = 47900;          // 端口从这里开始试，避开 simindex(47600) 与 LMS(1234)
@@ -86,71 +87,74 @@ const DOC_TEMPLATE = "title: none | text: ";
 
 /** 任务分组：界面按它做 optgroup，也让"共用文档向量"这件事在 UI 上一眼可见 */
 export const TASK_FAMILIES = [
-    { id: "retrieval", label: "检索系 · 非对称，共用文档向量（切换不用重建）" },
-    { id: "symmetric", label: "对称任务 · 两侧同前缀（需重建文本索引）" },
+    { id: "retrieval", labelKey: "task_family_retrieval" },
+    { id: "symmetric", labelKey: "task_family_symmetric" },
 ];
+
+/** 任务分组的显示名（分组说明文案跟着界面语言走） */
+export const familyLabelOf = (id) => tr(`semantic.${(TASK_FAMILIES.find((f) => f.id === id) || TASK_FAMILIES[0]).labelKey}`);
 
 export const TEXT_TASKS = [
     {
         id: "search",
-        label: "检索（非对称，推荐）",
-        short: "检索",
+        labelKey: "task_search_label",
+        shortKey: "task_search_short",
         family: "retrieval",
-        hint: "查询「task: search result」，文档「title: none | text:」；最通用的文本检索，文本找图固定用这一档",
+        hintKey: "task_search_hint",
         query: "task: search result | query: ",
         doc: DOC_TEMPLATE,
     },
     {
         id: "qa",
-        label: "问答（非对称）",
-        short: "问答",
+        labelKey: "task_qa_label",
+        shortKey: "task_qa_short",
         family: "retrieval",
-        hint: "查询「task: question answering」：输入写成一句问话，找包含答案的段落效果最好",
+        hintKey: "task_qa_hint",
         query: "task: question answering | query: ",
         doc: DOC_TEMPLATE,
     },
     {
         id: "factcheck",
-        label: "事实核查（非对称）",
-        short: "事实核查",
+        labelKey: "task_factcheck_label",
+        shortKey: "task_factcheck_short",
         family: "retrieval",
-        hint: "查询「task: fact checking」：输入写成一条待核实的陈述，去找支持/反驳它的依据",
+        hintKey: "task_factcheck_hint",
         query: "task: fact checking | query: ",
         doc: DOC_TEMPLATE,
     },
     {
         id: "code",
-        label: "代码检索（非对称）",
-        short: "代码检索",
+        labelKey: "task_code_label",
+        shortKey: "task_code_short",
         family: "retrieval",
-        hint: "查询「task: code retrieval」：用自然语言找代码，索引里含 js/py 等源码时才需要",
+        hintKey: "task_code_hint",
         query: "task: code retrieval | query: ",
         doc: DOC_TEMPLATE,
     },
     {
         id: "similarity",
-        label: "语义相似度（STS）",
-        short: "相似度",
+        labelKey: "task_similarity_label",
+        shortKey: "task_similarity_short",
         family: "symmetric",
-        hint: "两边同前缀，适合比较两段文字有多像",
+        hintKey: "task_similarity_hint",
         query: "task: sentence similarity | query: ",
         doc: "task: sentence similarity | query: ",
     },
     {
         id: "classification",
-        label: "分类",
-        short: "分类",
+        labelKey: "task_classification_label",
+        shortKey: "task_classification_short",
         family: "symmetric",
-        hint: "两边同前缀，适合按内容归类",
+        hintKey: "task_classification_hint",
         query: "task: classification | query: ",
         doc: "task: classification | query: ",
     },
     {
         id: "clustering",
-        label: "聚类",
-        short: "聚类",
+        labelKey: "task_clustering_label",
+        shortKey: "task_clustering_short",
         family: "symmetric",
-        hint: "两边同前缀，适合做聚类/分组",
+        hintKey: "task_clustering_hint",
         query: "task: clustering | query: ",
         doc: "task: clustering | query: ",
     },
@@ -208,13 +212,23 @@ export function docSpaceOf(taskId = currentTaskId) {
  */
 export function taskLabelOf(id, name, short = false) {
     if (id === "custom") {
-        const n = name || customTaskName || "未命名";
-        return short ? `自定义：${n}` : `自定义（${n}）`;
+        const n = name || customTaskName || tr("semantic.task_unnamed");
+        return tr(short ? "semantic.task_custom_short" : "semantic.task_custom_long").replace("{n}", n);
     }
     const t = TEXT_TASKS.find((x) => x.id === id);
     if (!t) return "";
-    return short ? (t.short || t.label) : t.label;
+    return tr(`semantic.${short ? (t.shortKey || t.labelKey) : t.labelKey}`);
 }
+
+/** 任务的短描述与提示（下拉框、左栏提示文案用） */
+export const taskShortOf = (id) => {
+    const t = TEXT_TASKS.find((x) => x.id === id) || TEXT_TASKS[0];
+    return tr(`semantic.${t.shortKey || t.labelKey}`);
+};
+export const taskHintOf = (id) => {
+    const t = TEXT_TASKS.find((x) => x.id === id) || TEXT_TASKS[0];
+    return tr(`semantic.${t.hintKey}`);
+};
 
 /** 当前生效的任务信息（编码文本时要连前缀一起记进清单，不能只记"当下选了啥"） */
 export function getTaskInfo(id = currentTaskId) {
@@ -326,12 +340,7 @@ async function readModelRoot(lmsDir) {
 // 列出可用的 llama-server 后端。CUDA 版优先（快 15~26 倍），avx2 作回退
 async function findBackends(lmsDir) {
     const base = `${lmsDir}/extensions/backends`;
-    let entries = [];
-    try {
-        entries = await Neutralino.filesystem.readDirectory(base);
-    } catch (e) {
-        return [];
-    }
+    const entries = await readDirSafe(base);
     const list = [];
     for (const e of entries) {
         if (e.type !== "DIRECTORY") continue;
@@ -364,26 +373,15 @@ async function findBackends(lmsDir) {
 export async function findVendor(lmsDir, backend) {
     if (!backend || !backend.cuda) return "";
     const base = `${lmsDir}/extensions/backends/vendor`;
-    let entries = [];
-    try {
-        entries = await Neutralino.filesystem.readDirectory(base);
-    } catch (e) {
-        return "";
-    }
     const want = `cuda${backend.cudaVersion}`;
-    const dirs = entries.filter((e) => e.type === "DIRECTORY").map((e) => e.entry);
+    const dirs = (await readDirSafe(base)).filter((e) => e.type === "DIRECTORY").map((e) => e.entry);
     const hit = dirs.find((d) => d.toLowerCase().includes(want));
     return hit ? `${base}/${hit}` : "";
 }
 
-// 列目录并返回文件名，失败返回空数组
+// 列目录并返回文件名，失败时就是个空目录
 async function lsNames(dir) {
-    try {
-        const entries = await Neutralino.filesystem.readDirectory(dir);
-        return entries.filter((e) => e.type === "FILE").map((e) => e.entry);
-    } catch (e) {
-        return [];
-    }
+    return (await readDirSafe(dir)).filter((e) => e.type === "FILE").map((e) => e.entry);
 }
 
 // 在模型目录里找配套的 mmproj（视觉编码器）。没有它就只能处理文本
@@ -432,31 +430,24 @@ async function findModels(lmsDir, modelRoot) {
 
     // 回退：直接扫模型根目录两层，找 embeddinggemma*.gguf
     if (!out.length && modelRoot) {
-        try {
-            const pubs = await Neutralino.filesystem.readDirectory(modelRoot);
-            for (const pub of pubs) {
-                if (pub.type !== "DIRECTORY") continue;
-                const pubDir = `${modelRoot}/${pub.entry}`;
-                let repos = [];
-                try { repos = await Neutralino.filesystem.readDirectory(pubDir); } catch (e) { continue; }
-                for (const repo of repos) {
-                    if (repo.type !== "DIRECTORY") continue;
-                    if (!/embeddinggemma/i.test(repo.entry)) continue;
-                    const repoDir = `${pubDir}/${repo.entry}`;
-                    const names = await lsNames(repoDir);
-                    const text = names.find((n) => /\.gguf$/i.test(n) && !/^mmproj/i.test(n));
-                    if (!text) continue;
-                    out.push({
-                        name: `${pub.entry}/${repo.entry}`,
-                        text: `${repoDir}/${text}`,
-                        mmproj: await findMmproj(repoDir),
-                        sizeBytes: 0,
-                        arch: "",
-                    });
-                }
+        for (const pub of await readDirSafe(modelRoot)) {
+            if (pub.type !== "DIRECTORY") continue;
+            const pubDir = `${modelRoot}/${pub.entry}`;
+            for (const repo of await readDirSafe(pubDir)) {
+                if (repo.type !== "DIRECTORY") continue;
+                if (!/embeddinggemma/i.test(repo.entry)) continue;
+                const repoDir = `${pubDir}/${repo.entry}`;
+                const names = await lsNames(repoDir);
+                const text = names.find((n) => /\.gguf$/i.test(n) && !/^mmproj/i.test(n));
+                if (!text) continue;
+                out.push({
+                    name: `${pub.entry}/${repo.entry}`,
+                    text: `${repoDir}/${text}`,
+                    mmproj: await findMmproj(repoDir),
+                    sizeBytes: 0,
+                    arch: "",
+                });
             }
-        } catch (e) {
-            pushLog("模型目录遍历失败: " + errText(e));
         }
     }
 
@@ -556,7 +547,7 @@ function blobToBase64(blob) {
             const s = String(fr.result || "");
             resolve(s.slice(s.indexOf(",") + 1));
         };
-        fr.onerror = () => reject(new Error("图像读取失败"));
+        fr.onerror = () => reject(new Error(tr("semantic.err_img_read")));
         fr.readAsDataURL(blob);
     });
 }
@@ -573,7 +564,7 @@ function loadViaImage(blob) {
         const url = URL.createObjectURL(blob);
         const img = new Image();
         img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
-        img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("解码失败")); };
+        img.onerror = () => { URL.revokeObjectURL(url); reject(new Error(tr("semantic.err_decode"))); };
         img.src = url;
     });
 }
@@ -645,7 +636,7 @@ async function encodeImageFile(path, budget = tokenBudget) {
     const t3 = performance.now();
 
     const jpeg = await new Promise((r) => canvas.toBlob(r, "image/jpeg", JPEG_QUALITY));
-    if (!jpeg) throw new Error("JPEG 编码失败");
+    if (!jpeg) throw new Error(tr("semantic.err_jpeg"));
     const b64 = await blobToBase64(jpeg);
     const t4 = performance.now();
 
@@ -688,16 +679,19 @@ function hookSpawnEvents() {
 
 // 退出码翻成人话，光甩一个整数没人看得懂
 const EXIT_HINTS = {
-    3221225781: "0xC0000135，找不到 DLL（CUDA 运行库没进 PATH，或模型/后端目录不完整）",
-    3221225477: "0xC0000005，访问冲突（多为显存不足或驱动版本不匹配）",
-    3221226505: "0xC0000409，栈溢出/被系统终止",
-    1: "1，参数无效（该版本 llama-server 不认识某个启动参数）",
+    3221225781: "exit_hint_dll",
+    3221225477: "exit_hint_access_violation",
+    3221226505: "exit_hint_stack",
+    1: "exit_hint_bad_args",
 };
+
+// 退出码说明按当前语言取，光甩一个整数没人看得懂
+const exitHint = (code) => (EXIT_HINTS[code] ? tr(`semantic.${EXIT_HINTS[code]}`) : "");
 
 // 错误尾部：把后端最后几行输出拼进来，直接说明为什么起不来
 function tailErr() {
     const s = curProcErr.trim();
-    if (!s) return "（后端没有输出任何信息）";
+    if (!s) return tr("semantic.err_no_output");
     const lines = s.split(/\r?\n/).filter((x) => x.trim());
     return lines.slice(-6).join("\n");
 }
@@ -916,16 +910,16 @@ async function sweepOrphans(cfg) {
  * @param {{backend:object, vendor:string, model:object, threads:number, gpuLayers:number}} cfg
  */
 export async function ensureServer(cfg) {
-    if (closing) throw new Error("窗口正在关闭");
+    if (closing) throw new Error(tr("semantic.err_window_closing"));
     // 上一个进程已经没了（被外部结束/崩溃），清掉上下文重新拉起
     if (ctx && curProcDead) { ctx = null; curProcDead = false; }
     if (ctx) return ctx;
     if (ensurePromise) return ensurePromise;
 
     ensurePromise = (async () => {
-        if (!cfg || !cfg.backend) throw new Error("没有可用的 llama.cpp 后端");
-        if (!cfg.model || !cfg.model.text) throw new Error("没有可用的 embedding 模型");
-        if (!cfg.model.mmproj) throw new Error("模型缺少 mmproj 视觉编码器，无法处理图像");
+        if (!cfg || !cfg.backend) throw new Error(tr("semantic.err_no_backend"));
+        if (!cfg.model || !cfg.model.text) throw new Error(tr("semantic.err_no_model"));
+        if (!cfg.model.mmproj) throw new Error(tr("semantic.err_no_mmproj"));
 
         // 先看有没有自己上次留下的实例可以直接用：同一份模型不该反复加载
         const adopted = await tryAdopt(cfg);
@@ -964,8 +958,10 @@ export async function ensureServer(cfg) {
             // 启动即退出：八成是 DLL 缺失、参数不被识别、端口被占或显存不足，
             // 后端的 stderr 里一定有原因，直接抛出来，别让用户干等。
             if (curProcDead) {
-                const hint = EXIT_HINTS[curProcCode] ? `\n原因：${EXIT_HINTS[curProcCode]}` : "";
-                throw new Error(`后端启动后立即退出（code ${curProcCode}）${hint}\n${tailErr()}`);
+                const why = exitHint(curProcCode);
+                const hint = why ? "\n" + tr("semantic.exit_reason").replace("{hint}", why) : "";
+                throw new Error(tr("semantic.err_launch_exit")
+                    .replace("{code}", String(curProcCode)).replace("{hint}", hint).replace("{tail}", tailErr()));
             }
             if (!announced && Date.now() - startedAt > 10000) {
                 announced = true;
@@ -974,7 +970,7 @@ export async function ensureServer(cfg) {
             if (await ping(port, 500)) {
                 const props = await fetch(`http://127.0.0.1:${port}/props`).then((r) => r.json()).catch(() => null);
                 const marker = (props && props.media_marker) || "";
-                if (!marker) throw new Error("后端没有返回 media_marker，无法传图");
+                if (!marker) throw new Error(tr("semantic.err_no_marker"));
                 // 记录真实监听进程号：spawnProcess 拿到的是 cmd 包装层，
                 // 按监听者结束才是"精确结束这个 llama-server"（关窗/退出都靠它）
                 const listenPid = (await listenerPid(port)) || proc.pid;
@@ -996,8 +992,10 @@ export async function ensureServer(cfg) {
             }
         }
         // 超时但进程还活着：通常是模型加载慢或卡在显存分配上，stderr 里往往有线索
-        const alive = curProcDead ? "进程已退出" : "进程仍在运行但没有响应 /health";
-        throw new Error(`后端 ${HEALTH_WAIT_MS / 1000} 秒内未就绪（${alive}）：\n${tailErr()}\n\n可手动执行检查：\n${cmd}`);
+        const alive = tr(curProcDead ? "semantic.state_proc_dead" : "semantic.state_proc_hung");
+        throw new Error(tr("semantic.err_not_ready_timeout")
+            .replace("{s}", String(HEALTH_WAIT_MS / 1000)).replace("{state}", alive)
+            .replace("{tail}", tailErr()).replace("{cmd}", cmd));
     })();
 
     try {
@@ -1038,7 +1036,7 @@ function flatVec(v) {
 }
 
 async function postEmbeddings(input, timeoutMs = 180000) {
-    if (!ctx) throw new Error("后端未就绪");
+    if (!ctx) throw new Error(tr("semantic.err_backend_not_ready"));
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     const t0 = performance.now();
@@ -1053,10 +1051,11 @@ async function postEmbeddings(input, timeoutMs = 180000) {
         if (!res.ok) {
             let msg = text;
             try { msg = JSON.parse(text).error?.message || text; } catch (e) { /* 非 JSON */ }
-            throw new Error(`嵌入失败（HTTP ${res.status}）：${String(msg).slice(0, 200)}`);
+            throw new Error(tr("semantic.err_embed_http").replace("{status}", String(res.status))
+                .replace("{msg}", String(msg).slice(0, 200)));
         }
         const data = JSON.parse(text);
-        if (!Array.isArray(data)) throw new Error("嵌入响应格式异常");
+        if (!Array.isArray(data)) throw new Error(tr("semantic.err_embed_bad"));
         return data.map((d) => flatVec(d.embedding));
     } finally {
         clearTimeout(timer);
@@ -1066,7 +1065,10 @@ async function postEmbeddings(input, timeoutMs = 180000) {
 
 // 这些错误说明后端根本没在服务，二分重试只会把同一个错误重复 N 次
 function isFatalError(e) {
-    return /Failed to fetch|NetworkError|Load failed|后端未就绪|窗口正在关闭|aborted|AbortError/i.test(errText(e));
+    // 文案会跟着界面语言变，所以拿"当前语言的提示"来比对，而不是写死中文
+    const text = errText(e);
+    if (/Failed to fetch|NetworkError|Load failed|aborted|AbortError/i.test(text)) return true;
+    return text.includes(tr("semantic.err_backend_not_ready")) || text.includes(tr("semantic.err_window_closing"));
 }
 
 /**
@@ -1101,7 +1103,7 @@ async function embedSlice(items, out, offset) {
 
 // 发送已预处理的一批，返回与入参同序的向量（失败的为 null）
 export async function embedPrepared(items) {
-    if (!ctx) throw new Error("后端未就绪");
+    if (!ctx) throw new Error(tr("semantic.err_backend_not_ready"));
     const out = new Array(items.length).fill(null);
     await embedSlice(items, out, 0);
     return out;
@@ -1119,7 +1121,7 @@ export async function embedPrepared(items) {
  * @returns {Promise<Array<{prompt_string:string, multimodal_data:string[]}|null>>}
  */
 export async function prepareImageItems(paths, budget = tokenBudget) {
-    if (!ctx) throw new Error("后端未就绪");
+    if (!ctx) throw new Error(tr("semantic.err_backend_not_ready"));
     const marker = ctx.marker;
     const t0 = performance.now();
     const items = await mapLimit(paths, ENCODE_CONCURRENCY, async (p) => {
@@ -1149,7 +1151,7 @@ export async function embedImageBatch(paths, budget = tokenBudget) {
 
 /** 文本批量编码，返回与输入同序的向量 */
 export async function embedTexts(texts) {
-    if (!ctx) throw new Error("后端未就绪");
+    if (!ctx) throw new Error(tr("semantic.err_backend_not_ready"));
     if (!texts.length) return [];
     const out = new Array(texts.length).fill(null);
     await embedSlice(texts, out, 0);

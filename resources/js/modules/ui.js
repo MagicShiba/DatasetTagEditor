@@ -1027,7 +1027,7 @@ async function doLoadDataset() {
     const loadCaptionFromLlm = document.getElementById("cb_load_caption_llm_reverse").checked;
 
     if (!dir) {
-        showToast("请先输入数据集目录", "error");
+        showToast(t("dataset.need_dir"), "error");
         return;
     }
 
@@ -1062,7 +1062,7 @@ async function doLoadDataset() {
         }
     } catch (e) {
         console.error("load failed", e);
-        showToast("加载失败: " + (e.message || e), "error");
+        showToast(t("dataset.load_failed") + (e.message || e), "error");
         // 挂载/读取失败：保留原数据集状态，不再刷新画廊（否则会用无效前缀渲染图片）
         return;
     } finally {
@@ -1630,6 +1630,38 @@ async function runConvertBboxRange() {
     showToast(t("extra_tools.convert_done").replace("{img}", String(images)).replace("{n}", String(blocks)), "success");
 }
 
+/**
+ * 打开一个应用程序级子窗口（相似图查找 / 语义搜索 / 边界框画板共用）。
+ * 这三个窗口全靠原生接口（文件系统 / 进程），用 window.open 开出来也没法用，
+ * 所以失败只提示、不做降级。
+ * @param {string} page 页面路径，如 "/bbox_studio.html"
+ * @param {{title:string, width:number, height:number, minWidth:number, minHeight:number,
+ *          windowArg:string, query?:string}} opts
+ *        windowArg 拼进 --window=<arg>_<时间戳>，让每个子进程有自己的进程参数
+ */
+async function openChildWindow(page, { title, width, height, minWidth, minHeight, windowArg, query = "" }) {
+    try {
+        const parentPid = await Neutralino.app.getProcessId();
+        await Neutralino.window.create(`${page}?parentPid=${parentPid}${query}`, {
+            title,
+            width,
+            height,
+            minWidth,
+            minHeight,
+            enableInspector: true,
+            borderless: true,       // 外框由页面自己画（见 windowChrome.js）
+            resizable: false,
+            maximizable: true,
+            hidden: true,           // 先隐藏，页面画好首帧再 show，避免闪白
+            exitProcessOnClose: true,
+            processArgs: `--window=${windowArg}_${Date.now()}`,
+        });
+    } catch (e) {
+        console.warn("window.create failed", e);
+        showToast(t("extra_tools.open_failed").replace("{name}", title) + errText(e), "error");
+    }
+}
+
 // 初始化额外工具面板（按钮 + 结果浮窗交互）
 function initExtraTools() {
     const btn = document.getElementById("btn_check_json");
@@ -1643,84 +1675,41 @@ function initExtraTools() {
     // 边界框画板：启动新的应用程序级窗口（独立 HTML）
     const studioBtn = document.getElementById("btn_open_bbox_studio");
     if (studioBtn) studioBtn.addEventListener("click", async () => {
-        // 将当前图像路径与标注文本写入 storage（仅打开画板时写1次）
+        // 当前图像路径与标注文本写进 storage，画板启动时读一次
         try {
-            const curText = document.getElementById("dte_edit_caption")?.value || "";
-            const curImg = app.gallerySelectedPath || "";
-            const payload = JSON.stringify({ image: curImg, text: curText });
-            try { await Neutralino.storage.setData("bbox_studio_init_data", payload); } catch (e) {}
-        } catch (e) {}
-        try {
-            const parentPid = await Neutralino.app.getProcessId();
-            await Neutralino.window.create(`/bbox_studio.html?parentPid=${parentPid}`, {
-                title: t("extra_tools.bbox_studio_title") || "边界框画板",
-                width: 1280,
-                height: 800,
-                minWidth: 560,
-                minHeight: 360,
-                enableInspector: true,
-                borderless: true,
-                resizable: false,
-                maximizable: false,
-                hidden: true,
-                exitProcessOnClose: true,
-                processArgs: "--window=bbox_studio_" + Date.now()
+            const payload = JSON.stringify({
+                image: app.gallerySelectedPath || "",
+                text: document.getElementById("dte_edit_caption")?.value || "",
             });
+            await Neutralino.storage.setData("bbox_studio_init_data", payload);
         } catch (e) {
-            // 这些子窗口全靠原生接口（文件系统/进程），用 window.open 开出来也没法用，直接报错
-            console.warn("window.create failed", e);
-            showToast("打开边界框画板失败：" + errText(e), "error");
+            console.warn("画板初始数据写入失败，画板将打开为空白", e);
         }
+        await openChildWindow("/bbox_studio.html", {
+            title: t("extra_tools.bbox_studio_title"),
+            width: 1280, height: 800, minWidth: 560, minHeight: 360,
+            windowArg: "bbox_studio",
+        });
     });
     // 相似图查找：启动独立的应用程序级窗口（后端由该窗口自己拉起）
     const similarFinderBtn = document.getElementById("btn_open_similar_finder");
-    if (similarFinderBtn) similarFinderBtn.addEventListener("click", async () => {
-        try {
-            const parentPid = await Neutralino.app.getProcessId();
-            await Neutralino.window.create(`/similar_finder.html?parentPid=${parentPid}`, {
-                title: t("extra_tools.similar_finder_title") || "相似图查找",
-                width: 1360,
-                height: 860,
-                minWidth: 900,
-                minHeight: 560,
-                enableInspector: true,
-                borderless: false,
-                resizable: true,
-                maximizable: true,
-                hidden: true,
-                exitProcessOnClose: true,
-                processArgs: "--window=similar_finder_" + Date.now()
-            });
-        } catch (e) {
-            console.warn("window.create failed", e);
-            showToast("打开相似图查找失败：" + errText(e), "error");
-        }
+    if (similarFinderBtn) similarFinderBtn.addEventListener("click", () => {
+        openChildWindow("/similar_finder.html", {
+            title: t("extra_tools.similar_finder_title"),
+            width: 1360, height: 860, minWidth: 900, minHeight: 560,
+            windowArg: "similar_finder",
+        });
     });
     // 语义搜索：同样是独立窗口，后端（llama-server）由该窗口自己拉起与关闭。
     // 带上当前选中的图，进去就能直接以图搜图（没有选中图时留空）。
     const semanticSearchBtn = document.getElementById("btn_open_semantic_search");
-    if (semanticSearchBtn) semanticSearchBtn.addEventListener("click", async () => {
-        try {
-            const parentPid = await Neutralino.app.getProcessId();
-            const seed = app.gallerySelectedPath ? `&image=${encodeURIComponent(app.gallerySelectedPath)}` : "";
-            await Neutralino.window.create(`/semantic_search.html?parentPid=${parentPid}${seed}`, {
-                title: t("extra_tools.semantic_search_title") || "语义搜索",
-                width: 1180,
-                height: 820,
-                minWidth: 900,
-                minHeight: 560,
-                enableInspector: true,
-                borderless: false,
-                resizable: true,
-                maximizable: true,
-                hidden: true,
-                exitProcessOnClose: true,
-                processArgs: "--window=semantic_search_" + Date.now()
-            });
-        } catch (e) {
-            console.warn("window.create failed", e);
-            showToast("打开语义搜索失败：" + errText(e), "error");
-        }
+    if (semanticSearchBtn) semanticSearchBtn.addEventListener("click", () => {
+        openChildWindow("/semantic_search.html", {
+            title: t("extra_tools.semantic_search_title"),
+            width: 1180, height: 820, minWidth: 900, minHeight: 560,
+            windowArg: "semantic_search",
+            query: app.gallerySelectedPath ? `&image=${encodeURIComponent(app.gallerySelectedPath)}` : "",
+        });
     });
     // 图像分辨率调整：页面内浮窗，载入当前画廊选中的图像
     const imageToolBtn = document.getElementById("btn_open_image_tool");

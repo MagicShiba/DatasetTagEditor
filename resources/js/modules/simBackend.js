@@ -9,6 +9,7 @@
 
 import { pathExists, createDirectory, moveFile, removeFile } from "./api.js";
 import { appRoot, sleep, errText } from "./utils.js";
+import { t as tr } from "./i18n.js";
 
 const HEARTBEAT_MS = 15000;      // 心跳间隔，需远小于后端 --idle-exit（45 秒）
 const SPAWN_WAIT_MS = 8000;      // 等待后端就绪的上限
@@ -107,13 +108,13 @@ function startHeartbeat() {
 }
 
 export async function ensureBackend() {
-    if (closing) throw new Error("相似图窗口正在关闭");
+    if (closing) throw new Error(tr("similar.err_window_closing"));
     if (ctx) return ctx;
     if (ensurePromise) return ensurePromise;
 
     ensurePromise = (async () => {
         const exe = await findExe();
-        if (!exe) throw new Error("未找到 simindex/simindex.exe，请先运行 simindex\\build.bat 编译");
+        if (!exe) throw new Error(tr("similar.err_no_exe"));
         const dir = exe.slice(0, exe.lastIndexOf("/"));
         hookSpawnEvents();
 
@@ -134,20 +135,20 @@ export async function ensureBackend() {
         const deadline = Date.now() + SPAWN_WAIT_MS;
         while (Date.now() < deadline) {
             await sleep(200);
-            if (curProcDead) throw new Error("后端进程启动后立即退出");
+            if (curProcDead) throw new Error(tr("similar.err_exited_immediately"));
             if (await ping(port, 600)) {
                 ctx = { port, token };
                 pushLog(`后端就绪 :${port}`);
                 if (closing) {
                     await shutdownBackend();
-                    throw new Error("相似图窗口已关闭");
+                    throw new Error(tr("similar.err_window_closed"));
                 }
                 await importIndex();
                 startHeartbeat();
                 return ctx;
             }
         }
-        throw new Error(`后端 ${SPAWN_WAIT_MS / 1000} 秒内没有响应，可手动运行 simindex\\simindex.exe serve 检查`);
+        throw new Error(tr("similar.err_not_responding").replace("{s}", String(SPAWN_WAIT_MS / 1000)));
     })();
 
     try {
@@ -183,7 +184,7 @@ export async function api(path, { method = "GET", body = null, timeoutMs = 0, bi
     let data = null;
     try { data = text ? JSON.parse(text) : null; } catch (e) { /* 非 JSON 响应 */ }
     if (!res.ok) {
-        const error = new Error((data && data.error) || `请求失败（HTTP ${res.status}）`);
+        const error = new Error((data && data.error) || tr("similar.err_request").replace("{status}", String(res.status)));
         error.status = res.status;
         throw error;
     }
@@ -260,7 +261,7 @@ export async function trashSelectedFiles(ids) {
             await Neutralino.os.trashItem(item.path);
             trashed.push(item.id);
         } catch (e) {
-            failed.push({ id: item.id, path: item.path, ok: false, error: "移入回收站失败：" + errText(e) });
+            failed.push({ id: item.id, path: item.path, ok: false, error: tr("similar.err_trash") + errText(e) });
         }
     }
     const committed = trashed.length

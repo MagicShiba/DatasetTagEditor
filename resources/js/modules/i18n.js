@@ -136,10 +136,6 @@ export function appendNameSuffix(name, suffix) {
 // 发现 locales 目录下可用的语言包（按 .toml 文件，按基础语言代码去重），
 // 语言显示名优先取语言包内 [meta] name，否则回退为代码本身
 export async function discoverLanguages() {
-    const fallback = [
-        { code: "zh", name: "中文" },
-        { code: "en", name: "English" },
-    ];
     try {
         const dir = normalizePath(localesDir());
         const entries = await Neutralino.filesystem.readDirectory(dir);
@@ -168,9 +164,13 @@ export async function discoverLanguages() {
             const rank = c => c === "zh" ? 0 : c === "en" ? 1 : 2;
             return rank(a.code) - rank(b.code) || a.code.localeCompare(b.code);
         });
-        availableLangs = langs.length > 0 ? langs : fallback;
+        availableLangs = langs;
     } catch (e) {
-        availableLangs = fallback;
+        // 读不到 locales 目录（或没有 Neutralino）：退回两门内置语言
+        availableLangs = [
+            { code: "zh", name: "中文" },
+            { code: "en", name: "English" },
+        ];
     }
     return availableLangs;
 }
@@ -194,5 +194,9 @@ export async function applyI18n() {
     // 更新 title
     document.querySelectorAll("[data-i18n-title]").forEach(el => {
         el.setAttribute("title", t(el.getAttribute("data-i18n-title")));
+    });
+    // 更新 aria-label（纯图标的按钮、分组容器）
+    document.querySelectorAll("[data-i18n-aria-label]").forEach(el => {
+        el.setAttribute("aria-label", t(el.getAttribute("data-i18n-aria-label")));
     });
 }

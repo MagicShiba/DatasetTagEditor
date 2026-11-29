@@ -7,8 +7,10 @@
 import { initSimilarFinder } from "./modules/similarFinder.js";
 import { settings } from "./modules/config.js";
 import { applyThemeFromSettings } from "./modules/theme.js";
+import { applyI18n } from "./modules/i18n.js";
 import { shutdownBackend } from "./modules/simBackend.js";
 import { bootChildWindow, unregisterChildWindow } from "./modules/childWindows.js";
+import { setupWindowChrome } from "./modules/windowChrome.js";
 
 let exiting = false;
 /** 关窗：停后端 → 注销登记 → 退出自己这个进程（本窗口是独立进程，不会牵连主窗口） */
@@ -34,6 +36,13 @@ async function start() {
                     await settings.load();
                     applyThemeFromSettings();
                 } catch (e) { console.warn("settings load failed", e); }
+                try { await applyI18n(); } catch (e) { console.warn("i18n failed", e); }
+                // 无边框窗口的外框：拖动、双击最大化、拖边改尺寸、关闭按钮
+                await setupWindowChrome({
+                    minWidth: 900,
+                    minHeight: 560,
+                    onClose: closeFinder,
+                });
             },
         });
     } catch (e) {

@@ -15,7 +15,8 @@ const POPUP_DEFS = [
             { type: "close", id: "btn_llm_progress_close", titleKey: "llm_progress.close" },
         ],
         bodyHTML: `
-            <label class="checkbox llm-progress-opt" title="如果图像已有标注内容，选择追加或覆盖">
+            <label class="checkbox llm-progress-opt" data-i18n-title="llm_progress.append_hint"
+                   title="如果图像已有标注内容，选择追加或覆盖">
                 <input type="checkbox" id="cb_llm_reverse_append" checked>
                 <span data-i18n="llm_progress.append_opt">已有标注则追加</span>
             </label>
@@ -121,7 +122,8 @@ const POPUP_DEFS = [
                             <div class="it-number">
                                 <span class="it-number-label">W</span>
                                 <input type="number" id="it_width" min="1" max="10000" step="1" value="1">
-                                <span class="it-number-preset-wrap"><select id="it_w_preset" class="it-number-preset" title="尺寸档位" aria-label="宽度档位"></select></span>
+                                <span class="it-number-preset-wrap"><select id="it_w_preset" class="it-number-preset" data-i18n-title="image_tool.preset_hint"
+                                        data-i18n-aria-label="image_tool.width_preset" title="尺寸档位" aria-label="宽度档位"></select></span>
                                 <span class="it-number-arrows">
                                     <button type="button" id="it_w_inc" title="+64">▲</button>
                                     <button type="button" id="it_w_dec" title="-64">▼</button>
@@ -131,7 +133,8 @@ const POPUP_DEFS = [
                             <div class="it-number">
                                 <span class="it-number-label">H</span>
                                 <input type="number" id="it_height" min="1" max="10000" step="1" value="1">
-                                <span class="it-number-preset-wrap"><select id="it_h_preset" class="it-number-preset" title="尺寸档位" aria-label="高度档位"></select></span>
+                                <span class="it-number-preset-wrap"><select id="it_h_preset" class="it-number-preset" data-i18n-title="image_tool.preset_hint"
+                                        data-i18n-aria-label="image_tool.height_preset" title="尺寸档位" aria-label="高度档位"></select></span>
                                 <span class="it-number-arrows">
                                     <button type="button" id="it_h_inc" title="+64">▲</button>
                                     <button type="button" id="it_h_dec" title="-64">▼</button>

@@ -6,7 +6,11 @@
 import { ensureBackend, api, getBackendLogs, clearScanCache, getCacheDir, persistIndex, trashSelectedFiles } from "./simBackend.js";
 import { readBinaryFile, showFolderDialog, showMessageBox, revealInExplorer, openWithDefaultApp, createDirectory } from "./api.js";
 import { createFolderDrag } from "./folderDrag.js";
-import { formatBytes as fmtBytes } from "./utils.js";
+import { formatBytes as fmtBytes, getBasename as baseName } from "./utils.js";
+import { t as tr } from "./i18n.js";
+
+/** 本窗口的界面文案：键都在语言包的 [similar] 分区下 */
+const F = (key) => tr(`similar.${key}`);
 
 let saveQueue = Promise.resolve();
 // 目录与阈值配置跟着哈希索引一起放在 cache/simindex 里（清除缓存只删 index.bin，不动它）
@@ -81,16 +85,10 @@ function shortPath(p) {
     return "…/" + parts.slice(-2).join("/");
 }
 
-function baseName(p) {
-    const s = String(p || "");
-    const i = Math.max(s.lastIndexOf("\\"), s.lastIndexOf("/"));
-    return i >= 0 ? s.slice(i + 1) : s;
-}
-
 function roleText(role) {
-    if (role === "protected") return "保护";
-    if (role === "keep") return "保留";
-    return "重复";
+    if (role === "protected") return F("role_protected");
+    if (role === "keep") return F("role_keep");
+    return F("role_dup");
 }
 
 let toastTimer = 0;
@@ -113,10 +111,10 @@ function setDirEditing(on) {
     dirEditing = next;
     document.querySelector(".sf-app").classList.toggle("sf-edit-dir", dirEditing);
     const btn = $("sf_toggle_edit");
-    btn.textContent = dirEditing ? "完成" : "编辑";
+    btn.textContent = dirEditing ? F("edit_done") : F("edit_start");
     btn.title = dirEditing
-        ? "收起目录编辑区，把横向空间让给结果"
-        : "展开目录编辑区（显示状态列与排序按钮）";
+        ? F("edit_done_title")
+        : F("edit_start_title");
     // 从窄变宽后把表格滚回左边缘，否则会停在半截的横向滚动位置
     if (dirEditing) document.querySelector(".sf-table-wrap").scrollLeft = 0;
 }
@@ -160,7 +158,7 @@ function saveState() {
     });
     saveQueue = saveQueue.then(async () => {
         try { await Neutralino.filesystem.writeFile(stateFile(), snapshot); }
-        catch (e) { toast("目录配置保存失败：" + ((e && e.message) || e), "warn"); }
+        catch (e) { toast(F("save_failed") + ((e && e.message) || e), "warn"); }
     });
     return saveQueue;
 }
@@ -169,7 +167,7 @@ function renderRoots() {
     const table = $("sf_roots");
     table.textContent = "";
     if (!state.roots.length) {
-        table.appendChild(el("div", "sf-root-empty", "还没有目录：点下面的“+ 添加目录”，或新增一行后点行首 📁 选择"));
+        table.appendChild(el("div", "sf-root-empty", F("empty_hint")));
         return;
     }
     state.roots.forEach((r, i) => {
@@ -178,16 +176,16 @@ function renderRoots() {
         // 第 1 列：📁 走系统目录选择
         const pick = el("button", "btn compact sf-dir-pick", "📁");
         pick.type = "button";
-        pick.title = r.path ? "更换目录（系统选择框）" : "选择目录（系统选择框）";
-        pick.setAttribute("aria-label", "选择目录");
+        pick.title = r.path ? F("pick_change") : F("pick_dir");
+        pick.setAttribute("aria-label", F("pick_dir_label"));
         pick.addEventListener("click", () => pickRootPath(i));
         row.appendChild(pick);
 
         const path = el("input", "sf-root-path-input");
         path.type = "text";
         path.value = r.path;
-        path.placeholder = "选择或输入目录路径";
-        path.title = "目录路径（可直接编辑）";
+        path.placeholder = F("path_placeholder");
+        path.title = F("path_title");
         path.addEventListener("change", () => {
             if (!applyRootPath(i, path.value)) { path.value = r.path; return; }
             renderRoots();
@@ -196,34 +194,36 @@ function renderRoots() {
         row.appendChild(path);
 
         row.classList.toggle("sf-excluded", r.scan === false);
-        const status = el("button", "btn compact sf-state-toggle", r.scan === false ? "已排除" : "已包含");
-        status.title = "点击切换包含 / 排除整个目录";
+        const status = el("button", "btn compact sf-state-toggle", r.scan === false ? F("state_excluded") : F("state_included"));
+        status.title = F("state_toggle_title");
         status.setAttribute("aria-pressed", String(r.scan !== false));
         status.addEventListener("click", () => { r.scan = r.scan === false; saveState(); renderRoots(); });
         row.appendChild(status);
 
         // 后面几列只在编辑态显示（CSS 里按 sf-col-opt 隐藏）
         const toggle = (label, active, title, fn) => {
-            const b = el("button", "btn compact sf-state-toggle sf-col-opt" + (active ? " active" : ""), active ? "是" : "否");
-            b.type = "button"; b.title = `${label}：${title}`; b.setAttribute("aria-label", `${label}：${active ? "是" : "否"}`);
+            const b = el("button", "btn compact sf-state-toggle sf-col-opt" + (active ? " active" : ""), active ? F("yes") : F("no"));
+            b.type = "button";
+            b.title = F("opt_title").replace("{label}", label).replace("{desc}", title);
+            b.setAttribute("aria-label", F("opt_aria").replace("{label}", label).replace("{state}", active ? F("yes") : F("no")));
             b.setAttribute("aria-pressed", String(active));
             b.addEventListener("click", () => { fn(); saveState(); renderRoots(); });
             row.appendChild(b);
         };
-        toggle("已保护", r.protected, "保护目录中的文件不会自动选中删除", () => { r.protected = !r.protected; });
-        toggle("主目录", r.main, "仅显示涉及主目录的重复组", () => { r.main = !r.main; });
-        toggle("扫描本级", r.scanLevel !== false, "切换是否扫描该目录本级文件", () => { r.scanLevel = r.scanLevel === false; });
-        toggle("搜索唯一项目", r.uniqueOnly, "仅保留该目录中没有相似副本的项目", () => { r.uniqueOnly = !r.uniqueOnly; });
-        toggle("扫描子目录", r.scanChildren !== false, "切换是否递归扫描子目录", () => { r.scanChildren = r.scanChildren === false; });
+        toggle(F("opt_protected"), r.protected, F("opt_protected_title"), () => { r.protected = !r.protected; });
+        toggle(F("opt_main"), r.main, F("opt_main_title"), () => { r.main = !r.main; });
+        toggle(F("opt_scan_level"), r.scanLevel !== false, F("opt_scan_level_title"), () => { r.scanLevel = r.scanLevel === false; });
+        toggle(F("opt_unique"), r.uniqueOnly, F("opt_unique_title"), () => { r.uniqueOnly = !r.uniqueOnly; });
+        toggle(F("opt_children"), r.scanChildren !== false, F("opt_children_title"), () => { r.scanChildren = r.scanChildren === false; });
 
         const rm = el("button", "btn compact sf-icon-btn sf-col-opt", "✕");
-        rm.title = "移除该目录"; rm.setAttribute("aria-label", "移除该目录");
+        rm.title = F("remove_dir"); rm.setAttribute("aria-label", F("remove_dir"));
         rm.addEventListener("click", () => { state.roots.splice(i, 1); renderRoots(); saveState(); });
         row.appendChild(rm);
 
         // 末列：⋮⋮ 拖动把手（只在目录展开时显示，位置在 ✕ 左侧）
         const grip = el("span", "sf-drag-handle", "⋮⋮");
-        grip.title = "按住拖动可调整目录顺序（靠前的目录优先保留）";
+        grip.title = F("grip_title");
         grip.setAttribute("aria-hidden", "true");
         row.appendChild(grip);
 
@@ -235,26 +235,26 @@ function renderRoots() {
 
             const exPick = el("button", "btn compact sf-dir-pick", "📁");
             exPick.type = "button";
-            exPick.title = "更换排除目录（系统选择框）";
-            exPick.setAttribute("aria-label", "更换排除目录");
+            exPick.title = F("ex_pick_change");
+            exPick.setAttribute("aria-label", F("ex_pick_label"));
             exPick.addEventListener("click", () => pickExcludePath(i, k));
             exRow.appendChild(exPick);
 
             const input = el("input", "sf-exclude-input");
-            input.value = ex; input.title = "排除目录路径";
+            input.value = ex; input.title = F("ex_path_title");
             input.addEventListener("change", () => {
                 const value = normalizeDirectory(input.value);
                 if (!value || !isChildDirectory(value, r.path)) {
-                    toast("排除目录必须在所选根目录之内", "warn"); input.value = ex; return;
+                    toast(F("ex_outside"), "warn"); input.value = ex; return;
                 }
                 r.excludes[k] = value; saveState();
             });
             input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); input.blur(); } });
             exRow.appendChild(input);
-            exRow.appendChild(el("span", "sf-exclude-status", "已排除"));
+            exRow.appendChild(el("span", "sf-exclude-status", F("ex_excluded")));
 
             const remove = el("button", "btn compact sf-icon-btn", "✕");
-            remove.title = "取消排除"; remove.setAttribute("aria-label", "取消排除");
+            remove.title = F("ex_remove"); remove.setAttribute("aria-label", F("ex_remove"));
             remove.addEventListener("click", () => { r.excludes.splice(k, 1); renderRoots(); saveState(); });
             exRow.appendChild(remove); table.appendChild(exRow);
         });
@@ -290,7 +290,7 @@ function applyRootPath(i, value) {
     const norm = normalizeDirectory(value);
     if (!norm) return false;
     if (state.roots.some((x, n) => n !== i && x.path && x.path.toLowerCase() === norm.toLowerCase())) {
-        toast("这个目录已经在列表里了", "warn");
+        toast(F("dir_exists"), "warn");
         return false;
     }
     // 跟随根路径迁移已配置的排除子目录，避免旧路径失效。
@@ -310,7 +310,7 @@ async function pickRootPath(i) {
     const r = state.roots[i];
     if (!r) return;
     setDirEditing(true);
-    const p = await showFolderDialog("选择扫描目录");
+    const p = await showFolderDialog(F("pick_scan_dir"));
     if (!p) return;
     if (applyRootPath(i, p)) renderRoots();
 }
@@ -334,10 +334,10 @@ async function pickExcludePath(i, k) {
     const r = state.roots[i];
     if (!r || k >= r.excludes.length) return;
     setDirEditing(true);
-    const p = await showFolderDialog("选择要排除的子目录");
+    const p = await showFolderDialog(F("pick_ex_dir"));
     if (!p) return;
     const norm = normalizeDirectory(p);
-    if (!isChildDirectory(norm, r.path)) { toast("排除目录必须在所选根目录之内", "warn"); return; }
+    if (!isChildDirectory(norm, r.path)) { toast(F("ex_outside"), "warn"); return; }
     r.excludes[k] = norm;
     renderRoots();
     saveState();
@@ -345,12 +345,10 @@ async function pickExcludePath(i, k) {
 
 // ---------------------------------------------------------------- 扫描与进度
 
-const MODE_DESC = {
-    0: "全部取 0：只有字节完全相同（或几乎无差异）的图才会成组，最可靠也最保守。",
-    1: "容许重新压缩、缩放、轻度模糊；调色和裁剪会被挡掉。",
-    2: "默认档：容许水印、清晰度差异和轻微裁剪，并用颜色挡住明显不同的图。",
-    3: "更宽松：允许明显的调色差异，误报会变多。",
-    4: "只比较画面构图，基本不看颜色与细节；适合找同一场景的不同版本。",
+// 说明文案在取用时才翻译：模块加载时语言包还没读进来，写死在对象里会冻成键名
+const modeDesc = (mode) => {
+    const key = ["preset_desc_0", "preset_desc_1", "preset_desc_2", "preset_desc_3", "preset_desc_4"][mode];
+    return key ? F(key) : "";
 };
 
 // 阈值数值限制在各项的合理范围内
@@ -401,10 +399,10 @@ function updateModeUI() {
 
     const desc = $("sf_mode_desc");
     if (presetMatches(state.mode)) {
-        desc.textContent = MODE_DESC[state.mode] || "";
+        desc.textContent = modeDesc(state.mode);
     } else {
         const name = $("sf_mode").selectedOptions[0].textContent;
-        desc.textContent = `自定义数值（在“${name}”档基础上修改）；按下“恢复标准”可回到默认值。`;
+        desc.textContent = F("preset_custom").replace("{name}", name);
     }
 }
 
@@ -416,7 +414,7 @@ function setScanning(on) {
     document.querySelectorAll(lockSel).forEach((control) => { control.disabled = on; });
 
     const btn = $("sf_scan");
-    btn.textContent = on ? "取消扫描" : "开始扫描";
+    btn.textContent = on ? F("scan_cancel") : F("scan_start");
     btn.classList.toggle("danger", on);
     btn.classList.toggle("primary", !on);
     $("sf_clear_cache").disabled = on;   // 扫描中不允许清缓存（后端也会拒绝）
@@ -425,22 +423,22 @@ function setScanning(on) {
 }
 
 async function startScan() {
-    if (state.deleting) { toast("正在删除文件，请稍后再扫描", "warn"); return; }
+    if (state.deleting) { toast(F("busy_deleting"), "warn"); return; }
     if (state.scanning) {
-        try { await api("/job/cancel", { method: "POST" }); toast("正在取消…", "warn"); } catch (e) { toast(e.message, "error"); }
+        try { await api("/job/cancel", { method: "POST" }); toast(F("cancelling"), "warn"); } catch (e) { toast(e.message, "error"); }
         return;
     }
     // 空行（新加但没填路径）不参与扫描
     const usable = state.roots.filter((r) => r.scan !== false && r.path);
     if (!usable.length) {
-        toast("请至少启用一个扫描目录", "warn");
+        toast(F("need_dir"), "warn");
         return;
     }
     // 阈值：-1 表示该项不参与判定；四项全关就没法分组了
     const th = {};
     for (const k of TH_KEYS) th[k] = state.th[k].on ? clampTh(k, state.th[k].val) : -1;
     if (TH_KEYS.every((k) => th[k] < 0)) {
-        toast("至少要启用一项相似度判定条件（pHash / dHash / wHash / 颜色）", "warn");
+        toast(F("need_metric"), "warn");
         return;
     }
     // 提交前清空上一次的结果
@@ -465,7 +463,7 @@ async function startScan() {
     setScanning(true);
     lastSample = { t: 0, done: 0 };
     pollFails = 0;
-    showProgress(true, 0, "提交任务…");
+    showProgress(true, 0, F("submitting"));
 
     try {
         await api("/job", {
@@ -520,7 +518,7 @@ async function pollJob() {
         }
         setScanning(false);
         showProgress(false);
-        toast("查询进度失败：" + e.message, "error");
+        toast(F("progress_failed") + e.message, "error");
         return;
     }
 
@@ -532,7 +530,7 @@ async function pollJob() {
         let cur = "";
         const elapsedSec = Math.round((job.elapsedMs || 0) / 1000);
         if (job.phase === "walk") {
-            text = "正在遍历目录…";
+            text = F("walking");
             pct = 0.02;
         } else if (job.phase === "hash") {
             const frac = job.total ? job.done / job.total : 0;
@@ -544,15 +542,15 @@ async function pollJob() {
             }
             if (!lastSample.t || now - lastSample.t > 800) lastSample = { t: now, done: job.done };
             const eta = speed > 0.5 ? Math.max(0, (job.total - job.done) / speed) : 0;
-            text = `解码 ${job.done}/${job.total}` +
-                   (speed > 0.5 ? ` · ${speed.toFixed(0)} 张/秒 · 剩余 ${Math.ceil(eta)} 秒` : "");
+            text = F("decoding").replace("{done}", String(job.done)).replace("{total}", String(job.total)) +
+                   (speed > 0.5 ? F("speed_eta").replace("{n}", speed.toFixed(0)).replace("{s}", String(Math.ceil(eta))) : "");
             if (job.cur) {
                 const slowMs = job.curMs || 0;
-                cur = "当前：" + shortPath(job.cur) +
-                      (slowMs >= 2000 ? `（这张已 ${(slowMs / 1000).toFixed(1)} 秒，较慢）` : "");
+                cur = F("current") + shortPath(job.cur) +
+                      (slowMs >= 2000 ? F("slow_item").replace("{s}", (slowMs / 1000).toFixed(1)) : "");
             }
         } else if (job.phase === "cluster") {
-            text = `正在分组比对…（已 ${elapsedSec} 秒）`;
+            text = F("grouping").replace("{s}", String(elapsedSec));
             pct = 0.93;
         }
         showProgress(true, pct, text, cur);
@@ -565,7 +563,7 @@ async function pollJob() {
     if (job.state === "error") {
         setScanning(false);
         showProgress(false);
-        toast("扫描失败：" + (job.error || "未知错误"), "error");
+        toast(F("scan_failed") + (job.error || F("unknown_error")), "error");
         return;
     }
     try { await persistIndex(); }
@@ -573,26 +571,26 @@ async function pollJob() {
     setScanning(false);
     if (job.state === "cancelled") {
         showProgress(false);
-        toast("已取消（已算完的哈希仍会缓存）", "warn");
-        renderEmpty("扫描已取消");
+        toast(F("cancelled_toast"), "warn");
+        renderEmpty(F("cancelled_empty"));
         return;
     }
 
-    showProgress(true, 1, "读取结果…");
+    showProgress(true, 1, F("reading"));
     state.cached = job.cached || 0;
     await fetchAllGroups();
     showProgress(false);
 
     if (!state.groups.length) {
-        renderEmpty("没有发现重复或相似的图像");
+        renderEmpty(F("no_groups"));
     } else {
         renderGroups(true);
         // 阈值收紧时自动勾选次要副本；比“标准”还松容易误判，改为纯手动
         if (!isLooseThresholds()) {
             const n = selectDuplicates();
-            if (n > 0) toast(`已自动勾选 ${n} 个次要副本，确认无误后再删除`, "info");
+            if (n > 0) toast(F("auto_selected").replace("{n}", String(n)), "info");
         } else {
-            toast("当前阈值较松，不会自动勾选；请逐组确认后再删除", "warn");
+            toast(F("loose_threshold"), "warn");
         }
     }
     refreshSummary();
@@ -668,8 +666,8 @@ function renderGroups(reset) {
     // 全部处理完却一张卡片都没有（都被过滤或已删光）时补一句说明，避免只看到空白
     if (state.rendered >= state.groups.length && !box.childElementCount) {
         renderEmpty(state.skipProtectedOnly
-            ? "当前设置下没有可显示的组：整组都是受保护图像的分组已被忽略。"
-            : "没有可显示的组");
+            ? F("empty_protected_only")
+            : F("empty_groups"));
     }
 }
 
@@ -678,13 +676,13 @@ function updateMoreTip() {
     const left = state.groups.length - state.rendered;
     if (left > 0) {
         tip.hidden = false;
-        tip.textContent = `继续向下滚动加载更多（还有 ${left} 组）`;
+        tip.textContent = F("more_left").replace("{n}", String(left));
         return;
     }
     // 没有可显示的组时，结果区已有空白说明，底部提示不再重复
     const empty = !$("sf_groups").childElementCount;
     tip.hidden = empty;
-    tip.textContent = empty ? "" : `已显示全部 ${state.groups.length} 组`;
+    tip.textContent = empty ? "" : F("all_shown").replace("{n}", String(state.groups.length));
 }
 
 function buildGroupCard(g) {
@@ -695,23 +693,24 @@ function buildGroupCard(g) {
     const card = el("div", "sf-group");
     const head = el("div", "sf-group-head");
 
-    const kind = g.exact ? "完全重复" : (g.maxDist === 0 ? "哈希一致" : "相似");
+    const kind = g.exact ? F("kind_exact") : (g.maxDist === 0 ? F("kind_hash") : F("kind_similar"));
     const badge = el("span", "sf-badge " + (g.exact ? "exact" : "similar"), kind);
     head.appendChild(badge);
 
     const deletable = items.filter(canAutoDelete).length;
     const bytes = items.reduce((s, it) => s + (it.size || 0), 0);
-    head.appendChild(el("span", "sf-group-meta", `${items.length} 张 · 可删 ${deletable} 张 · ${fmtBytes(bytes)}`));
+    head.appendChild(el("span", "sf-group-meta", F("group_meta")
+            .replace("{n}", String(items.length)).replace("{d}", String(deletable)).replace("{size}", fmtBytes(bytes))));
     if (!g.exact) {
         // 组头单行显示，窄窗口下会被截断，所以这里用短文案，完整说法放 title
-        const dist = el("span", "sf-group-dist", `距离 ${g.maxDist}`);
-        dist.title = `组内最大 pHash 距离 ${g.maxDist}`;
+        const dist = el("span", "sf-group-dist", F("group_dist").replace("{d}", String(g.maxDist)));
+        dist.title = F("group_dist_title").replace("{d}", String(g.maxDist));
         head.appendChild(dist);
     }
 
     head.appendChild(el("span", "sf-spacer"));
 
-    const pickBtn = el("button", "btn compact", "选中本组重复");
+    const pickBtn = el("button", "btn compact", F("pick_group"));
     pickBtn.disabled = deletable === 0;
     pickBtn.addEventListener("click", () => {
         items.forEach((it) => { if (canAutoDelete(it)) state.selected.add(it.id); });
@@ -744,11 +743,11 @@ function buildItem(it) {
     cb.dataset.id = String(it.id);
     cb.checked = state.selected.has(it.id);
     cb.disabled = it.role === "protected";
-    cb.title = it.role === "protected" ? "受保护文件，不允许删除" : "";
+    cb.title = it.role === "protected" ? F("protected_no_delete") : "";
     box.appendChild(cb);
 
     const name = el("div", "sf-item-name", baseName(it.path));
-    name.title = it.path + "\n双击用系统默认看图工具打开 · 右键在资源管理器中定位";
+    name.title = it.path + F("item_title_suffix");
     box.appendChild(name);
 
     // 列表模式显示完整路径（网格模式由 CSS 隐藏）
@@ -834,7 +833,7 @@ async function loadThumb(img) {
         img.src = url;
     } catch (e) {
         img.classList.add("sf-thumb-fail");
-        img.alt = "无法预览";
+        img.alt = F("no_preview");
     }
 }
 
@@ -874,15 +873,18 @@ function refreshSummary() {
 
     // 缓存命中数放在摘要里，方便确认"第二次扫描确实走了缓存"
     $("sf_summary").textContent = state.groups.length
-        ? `${groupCount} 组 · 可清理 ${delCount} 个 · 可释放 ${fmtBytes(bytes)}`
-            + (state.cached ? ` ｜ 缓存命中 ${state.cached}` : "")
-            + (selCount ? ` ｜ 已选 ${selCount} 个（${fmtBytes(selBytes)}）` : "")
-        : "尚未扫描";
+        ? F("summary_main")
+            .replace("{g}", String(groupCount)).replace("{d}", String(delCount)).replace("{size}", fmtBytes(bytes))
+            + (state.cached ? F("summary_cached").replace("{n}", String(state.cached)) : "")
+            + (selCount ? F("summary_selected").replace("{n}", String(selCount)).replace("{size}", fmtBytes(selBytes)) : "")
+        : F("not_scanned");
 
     const hasSel = selCount > 0;
     const del = $("sf_delete");
     del.disabled = !hasSel || state.scanning || state.deleting;
-    del.textContent = hasSel ? `删除选中 ${selCount} 个（${fmtBytes(selBytes)}）` : "删除选中";
+    del.textContent = hasSel
+        ? F("delete_selected_n").replace("{n}", String(selCount)).replace("{size}", fmtBytes(selBytes))
+        : F("delete_selected");
     $("sf_clear_sel").disabled = !hasSel;
     $("sf_select_all").disabled = state.scanning || !state.groups.length;
     $("sf_auto_pick").disabled = state.scanning || !state.groups.length;
@@ -891,7 +893,7 @@ function refreshSummary() {
 // 保护状态是硬约束；要删除必须先取消目录保护并重新扫描。
 function setSelected(it, on) {
     if (on && it.role === "protected") {
-        toast("受保护目录中的文件不能删除；请先取消目录保护并重新扫描", "warn");
+        toast(F("delete_protected"), "warn");
         return false;
     }
     if (on) state.selected.add(it.id);
@@ -994,8 +996,8 @@ async function deleteSelected() {
         if (it) bytes += it.size || 0;
     }
 
-    const msg = `将把 ${ids.length} 个文件移到回收站，共 ${fmtBytes(bytes)}。\n\n删除后可以在系统回收站里还原。`;
-    const ans = await showMessageBox("确认删除", msg, "YES_NO", "WARNING");
+    const msg = F("confirm_delete_msg").replace("{n}", String(ids.length)).replace("{size}", fmtBytes(bytes));
+    const ans = await showMessageBox(F("confirm_delete_title"), msg, "YES_NO", "WARNING");
     if (ans !== "YES") return;
 
     state.deleting = true;
@@ -1016,20 +1018,26 @@ async function deleteSelected() {
         renderGroups(true);
 
         if (res.deleted) {
-            toast(`已删除 ${res.deleted} 个文件，释放 ${fmtBytes(res.freedBytes)}`, "success");
+            toast(F("deleted").replace("{n}", String(res.deleted)).replace("{size}", fmtBytes(res.freedBytes)), "success");
         }
         if (failed.length) {
-            const lines = failed.slice(0, 8).map((f) => `· ${baseName(f.path) || "?"}：${f.error || "失败"}`);
-            const more = failed.length > 8 ? `\n… 另有 ${failed.length - 8} 个` : "";
+            const lines = failed.slice(0, 8).map((f) => F("fail_line")
+                .replace("{name}", baseName(f.path) || "?")
+                .replace("{error}", f.error || F("fail_unknown")));
+            const more = failed.length > 8 ? F("more_fail").replace("{n}", String(failed.length - 8)) : "";
             await showMessageBox(
-                "部分文件未能删除",
-                `成功 ${res.deleted || 0} 个，失败 ${failed.length} 个。\n\n${lines.join("\n")}${more}`,
+                F("partial_title"),
+                F("partial_msg")
+                    .replace("{ok}", String(res.deleted || 0))
+                    .replace("{n}", String(failed.length))
+                    .replace("{lines}", lines.join("\n"))
+                    .replace("{more}", more),
                 "OK",
                 "WARNING"
             );
         }
     } catch (e) {
-        toast("删除失败：" + e.message, "error");
+        toast(F("delete_failed") + e.message, "error");
     } finally {
         state.deleting = false;
         $("sf_scan").disabled = false;
@@ -1044,18 +1052,17 @@ function renderCachePath(p) {
     const box = $("sf_cache_path");
     box.textContent = p;
     box.dataset.path = p;
-    box.title = p + "\n点击在资源管理器中打开";
+    box.title = p + F("open_in_explorer");
 }
 
 async function clearCache() {
     if (state.scanning || state.deleting) {
-        toast("扫描或删除进行中，请完成后再清除缓存", "warn");
+        toast(F("busy_clear_cache"), "warn");
         return;
     }
     const ans = await showMessageBox(
-        "清除扫描缓存",
-        "将删除哈希索引（index.bin）等缓存文件，下次扫描需要重新解码所有图片。\n\n" +
-        "不会删除任何图片，也不会动删除日志。",
+        F("clear_cache_title"),
+        F("clear_cache_msg"),
         "YES_NO",
         "QUESTION"
     );
@@ -1063,11 +1070,11 @@ async function clearCache() {
 
     try {
         const res = await clearScanCache();
-        const removed = (res.removed && res.removed.length) ? res.removed.join("、") : "（本来就没有缓存）";
-        toast(`已清除缓存：${removed}，释放 ${fmtBytes(res.freedBytes)}`, "success");
+        const removed = (res.removed && res.removed.length) ? res.removed.join(", ") : F("cache_none");
+        toast(F("cache_cleared").replace("{removed}", removed).replace("{size}", fmtBytes(res.freedBytes)), "success");
         renderCachePath(res.cacheDir);
     } catch (e) {
-        toast("清除缓存失败：" + e.message, "error");
+        toast(F("clear_cache_failed") + e.message, "error");
     }
 }
 
@@ -1171,7 +1178,7 @@ function bindUI() {
     $("sf_groups").addEventListener("change", onCheckChange);
     $("sf_select_all").addEventListener("click", () => {
         const n = selectDuplicates();
-        toast(n ? `已选中 ${n} 个重复文件` : "没有可自动选中的文件", "info");
+        toast(n ? F("auto_selected_n").replace("{n}", String(n)) : F("auto_none"), "info");
     });
     // 自动选择：选完立刻复位成占位项，下次还能再选同一个策略重算
     const autoPick = $("sf_auto_pick");
@@ -1182,13 +1189,13 @@ function bindUI() {
         if (!strategy) return;
         const { added, removed } = autoSelectByStrategy(strategy);
         if (!added && !removed) {
-            toast(`没有可勾选的项（${label}）`, "info");
+            toast(F("auto_nothing").replace("{label}", label), "info");
             return;
         }
         const parts = [];
-        if (added) parts.push(`勾选 ${added} 个`);
-        if (removed) parts.push(`取消 ${removed} 个保留项`);
-        toast(`已按“${label}”${parts.join("，")}，确认无误后再删除`, "info");
+        if (added) parts.push(F("auto_added").replace("{n}", String(added)));
+        if (removed) parts.push(F("auto_removed").replace("{n}", String(removed)));
+        toast(F("auto_done").replace("{label}", label).replace("{parts}", parts.join(F("auto_join"))), "info");
     });
     $("sf_clear_sel").addEventListener("click", () => {
         state.selected.clear();
@@ -1219,15 +1226,15 @@ export async function initSimilarFinder() {
         // 把后端自己的 stderr 贴出来：这类问题（路径不可写、被杀软拦、端口被占）
         // 在控制台里翻起来太麻烦，直接显示在窗口里更省事
         const tail = getBackendLogs().slice(-6).join("\n");
-        renderEmpty("后端未启动：" + e.message + (tail ? "\n\n诊断信息：\n" + tail : ""));
+        renderEmpty(F("backend_not_started") + e.message + (tail ? "\n\n" + F("diag") + "\n" + tail : ""));
         console.error(e, getBackendLogs());
         return;
     }
 
     // 有上次的目录配置就直接提示可以扫描
     if (!state.roots.length) {
-        renderEmpty("先在左侧添加要扫描的目录，再点“开始扫描”");
+        renderEmpty(F("add_dir_first"));
     } else {
-        renderEmpty(`已记住 ${state.roots.length} 个目录，点“开始扫描”即可`);
+        renderEmpty(F("roots_remembered").replace("{n}", String(state.roots.length)));
     }
 }

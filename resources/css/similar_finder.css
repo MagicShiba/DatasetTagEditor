@@ -1,9 +1,11 @@
 /* 相似图查找窗口（复用 style.css 的主题变量与 .btn；html/body 的高度与滚动已由 style.css 定好） */
 
+/* 外层 .app-window-body 已是列向 flex，这里撑满剩余高度即可 */
 .sf-app {
     display: flex;
     flex-direction: column;
-    height: 100%;
+    flex: 1 1 auto;
+    min-height: 0;
 }
 
 .sf-spacer {

@@ -114,6 +114,15 @@ export async function appendBinaryFile(p, data) {
     }
 }
 
+// 列目录条目（含 type，目录/文件都在内）；读不到就当空目录
+export async function readDirSafe(dir) {
+    try {
+        return await Neutralino.filesystem.readDirectory(normalizePath(dir));
+    } catch (e) {
+        return [];
+    }
+}
+
 // 非递归读取目录文件
 export async function listFiles(dir) {
     const results = [];

@@ -17,7 +17,7 @@
 //
 // 结束进程前一律核对映像名是本程序（PID 会被系统复用），不做按名批量杀。
 
-import { pidName } from "./semServerRecord.js";
+import { pidName, killPid } from "./semServerRecord.js";
 
 const KEY_PREFIX = "app_child_window_";
 const GUARD_INTERVAL = 3000;      // 子窗口查父进程的间隔，只在异常路径上起作用
@@ -84,19 +84,15 @@ async function dropKey(key) {
 
 /**
  * 结束一个子窗口进程（含它的子进程）。
- * 只有映像名对得上本程序、而且不是当前进程时才动手，避免 PID 被复用后误杀。
+ * 只有映像名对得上本程序、而且不是当前进程时才动手，避免 PID 被复用后误杀；
+ * 真正的 taskkill 及"进程是否确实没了"的复核复用 semServerRecord.killPid。
  */
 async function killChild(pid, exe) {
     const n = Number(pid) || 0;
     if (!n || !exe) return false;
     if (n === (await ownPid())) return false;
     if ((await pidName(n)) !== exe) return false;   // 已经退出，或这个 PID 现在是别的程序
-    try {
-        const res = await Neutralino.os.execCommand(`taskkill /PID ${n} /T /F`, { cwd: "." });
-        return Number(res && res.exitCode) === 0;   // 128 = 进程已经不在了
-    } catch (e) {
-        return false;
-    }
+    return killPid(n);
 }
 
 /**

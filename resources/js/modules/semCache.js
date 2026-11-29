@@ -16,7 +16,7 @@
 // 150MB，光 JSON.parse 就要几秒；fp16 只要 1.5KB/条。
 
 import {
-    getStats, isImagePath, listFilesRecursiveParallel, createDirectory,
+    getStats, isImagePath, listFilesRecursiveParallel, createDirectory, readDirSafe,
     readBinaryFile, writeBinaryFile, appendBinaryFile, removeFile, readTextFileSmart,
 } from "./api.js";
 import { canonicalPath as norm, dirKey, mapLimit, appRoot } from "./utils.js";
@@ -250,13 +250,7 @@ async function writeVectorsAtomic(hash, payload) {
  */
 export async function listFolders() {
     const out = [];
-    let entries = [];
-    try {
-        entries = await Neutralino.filesystem.readDirectory(cacheDir());
-    } catch (e) {
-        return out;
-    }
-    for (const e of entries) {
+    for (const e of await readDirSafe(cacheDir())) {
         if (e.type !== "FILE" || !/^d_[0-9a-f]{8}\.json$/.test(e.entry)) continue;
         const hash = e.entry.slice(2, 10);
         const man = await readJson(manifestPath(hash));
@@ -822,36 +816,41 @@ export async function buildTextCache(dirs, opts = {}) {
         off += dim;
     }
 
-    // 7) 一条没变就别写盘（重写一次 tvec 也要几十毫秒）
-    if (!encoded && items.length === man.items.length && dim === (man.dim || 0)) {
-        return {
-            encoded: 0,
-            caps: caps.filter(Boolean).length,
-            docFiles: docUnits.filter(Boolean).length,
-            pieces: items.filter((it) => it.kind === "doc").length,
-        };
-    }
-
-    await createDirectory(cacheDir());
-    if (items.length && dim) {
-        const out = off === flat.length ? flat : flat.subarray(0, off);
-        if (!(await writeBinaryFile(textVectorPath(), packVectors(out)))) {
-            throw new Error("文本向量写入失败（磁盘空间或权限）");
-        }
-    } else {
-        await removeFile(textVectorPath());
-    }
-    await writeJson(textCachePath(), {
-        version: TEXT_VERSION, dim: items.length ? dim : 0, items, ragLen,
-        task: `${info.query}||${info.doc}`, space: info.doc,
-        taskId: info.taskId, taskName: info.taskName,
-    });
-    return {
-        encoded,
+    // 两个分支返回的统计口径一致，先算一次，免得改了一处忘了另一处
+    const stats = {
         caps: caps.filter(Boolean).length,
         docFiles: docUnits.filter(Boolean).length,
         pieces: items.filter((it) => it.kind === "doc").length,
     };
+    const nextManifest = {
+        version: TEXT_VERSION, dim: items.length ? dim : 0, items, ragLen,
+        task: `${info.query}||${info.doc}`, space: info.doc,
+        taskId: info.taskId, taskName: info.taskName,
+    };
+    const sameVectorLayout = !encoded && items.length === man.items.length && dim === (man.dim || 0)
+        && items.every((it, i) => {
+            const old = man.items[i];
+            return old && it.idx === old.idx && it.path === old.path && it.kind === (old.kind || "caption")
+                && it.start === (old.start || 0) && it.h === old.h;
+        });
+    const sameManifest = sameVectorLayout && JSON.stringify(nextManifest) === JSON.stringify({
+        ...man, version: TEXT_VERSION,
+    });
+
+    // 向量布局不变时保留 tvec；manifest 元数据变化则仍更新清单
+    if (sameManifest) return { encoded: 0, ...stats };
+
+    await createDirectory(cacheDir());
+    if (!sameVectorLayout && items.length && dim) {
+        const out = off === flat.length ? flat : flat.subarray(0, off);
+        if (!(await writeBinaryFile(textVectorPath(), packVectors(out)))) {
+            throw new Error("文本向量写入失败（磁盘空间或权限）");
+        }
+    } else if (!sameVectorLayout) {
+        await removeFile(textVectorPath());
+    }
+    await writeJson(textCachePath(), nextManifest);
+    return { encoded, ...stats };
 }
 
 /**
