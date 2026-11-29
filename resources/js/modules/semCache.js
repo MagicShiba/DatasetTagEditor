@@ -1,16 +1,17 @@
 // semCache.js - 语义搜索的向量缓存
 //
-// 存储布局（都放在 {应用根}/cache/semantic/ 下）：
+// 存储布局（都放在 {应用根}/cache/semantic/ 下，文本与图像完全同构）：
 //   d_<hash>.vec    某个目录的图像向量，紧密排列的 float16，每维 2 字节
 //   d_<hash>.json   与 .vec 对应的清单：文件路径、大小、修改时间、在 .vec 里的序号
-//   text.tvec       文本（caption）向量，同样是紧密排列的 float16
-//   text.json       文本向量的清单；内容变了才重编码，所以单独一份、可单独清空
+//   t_<hash>.vec    同一个目录的文本向量（caption + 文档切片），同样紧密排列的 float16
+//   t_<hash>.json   与 .vec 对应的清单；内容变了才重编码，可单独删除、单独清空
 //
-// 为什么按目录拆文件：用户需要"删掉某个目录的缓存"，拆开后删缓存就是删两个文件，
-// 不用重排整个索引；目录之间也互不影响。
+// hash 是目录路径的 FNV-1a，图像与文本用同一套，所以 d_x / t_x 天然成对。
+// 都按目录拆文件的原因：删某个目录的缓存就是删它自己的两个文件，不用重排整份索引；
+// 编码 A 目录时物理上只写 A 的文件，B 目录的缓存不可能被顺手覆盖或删掉。
 //
-// 为什么图像和文本分开：图像的向量几乎不变（除非换模型/换预处理），而 caption 文本
-// 天天改，两者生命周期不同，必须能分别失效。
+// 图像与文本仍是两套文件：图像向量几乎不变（除非换模型/换预处理），
+// 而 caption 与文档天天改，两者生命周期不同，必须能分别失效。
 //
 // 为什么文本也用二进制：768 维写成 JSON 数字文本约 15KB/条，一万条 caption 就是
 // 150MB，光 JSON.parse 就要几秒；fp16 只要 1.5KB/条。
@@ -21,15 +22,15 @@ import {
 } from "./api.js";
 import { canonicalPath as norm, dirKey, mapLimit, appRoot } from "./utils.js";
 import {
-    preprocVersion, budgetFromVersion, getTokenBudget, taskSignature, docSpaceOf,
+    preprocVersion, budgetFromVersion, getTokenBudget, docSpaceOf,
     getTaskInfo, taskInfoFromSignature,
     BATCH_MAX, getEncodeStats,
     embedImageBatch, embedPrepared, prepareImageItems, embedTexts,
 } from "./semBackend.js";
 
 const CAPTION_EXT = ".txt";         // 与主程序的 caption_ext 保持一致
-// 文本缓存版本：6 = 文档片段带行号 + RAG 长度进清单（长度变了切片边界就变，旧向量作废）
-const TEXT_VERSION = 6;
+// 文本缓存版本：7 = 每个目录一份 t_<hash>.json/.vec（与图像同构）。版本不符当作没编过。
+const TEXT_VERSION = 7;
 
 // 文档切片的目标字符数，默认 1024；可在界面上调整（见 semanticSearch 的 ss_rag_len）
 export const DEFAULT_RAG_LEN = 1024;
@@ -228,20 +229,23 @@ async function writeJson(path, obj) {
     await Neutralino.filesystem.writeFile(path, JSON.stringify(obj));
 }
 
-// 先写临时文件再替换，避免中途崩溃丢掉整份缓存
-async function writeVectorsAtomic(hash, payload) {
+// 先写临时文件再替换，避免中途崩溃丢掉整份缓存。
+// 图像 .vec 与文本 .vec 共用这一套，路径由调用方给。
+async function writeBinaryAtomic(path, payload) {
     await createDirectory(cacheDir());
-    const tmp = `${vectorPath(hash)}.tmp`;
+    const tmp = `${path}.tmp`;
     if (!(await writeBinaryFile(tmp, payload))) throw new Error("向量文件写入失败（磁盘空间或权限）");
-    await removeFile(vectorPath(hash));
+    await removeFile(path);
     try {
-        await Neutralino.filesystem.move(tmp, vectorPath(hash));
+        await Neutralino.filesystem.move(tmp, path);
     } catch (e) {
         // 某些实现不支持覆盖式移动，退化为直接写
-        if (!(await writeBinaryFile(vectorPath(hash), payload))) throw new Error("向量文件写入失败（磁盘空间或权限）");
+        if (!(await writeBinaryFile(path, payload))) throw new Error("向量文件写入失败（磁盘空间或权限）");
         await removeFile(tmp);
     }
 }
+
+const writeVectorsAtomic = (hash, payload) => writeBinaryAtomic(vectorPath(hash), payload);
 
 /**
  * 列出所有已缓存的目录及其状态。
@@ -256,12 +260,15 @@ export async function listFolders() {
         const man = await readJson(manifestPath(hash));
         if (!man) continue;
         const vs = await getStats(vectorPath(hash));
+        // 文本缓存也是"一个目录一份"，顺手把它的占用一起报出来
+        const ts = await getStats(textVectorPath(hash));
         out.push({
             hash,
             dir: man.dir,
             count: (man.items || []).length,
             dim: man.dim || 0,
             bytes: (vs && vs.size) || 0,
+            textBytes: (ts && ts.size) || 0,
             updated: man.updated || 0,
             version: man.version || "",
             budget: folderBudget(man),
@@ -291,10 +298,12 @@ export async function addFolder(dir, budget) {
     return hash;
 }
 
-/** 删除某目录的缓存（清单 + 向量文件） */
+/** 删除某目录的缓存（图像与文本各一份清单 + 向量，共四个文件） */
 export async function removeFolder(hash) {
     await removeFile(manifestPath(hash));
     await removeFile(vectorPath(hash));
+    await removeFile(textManifestPath(hash));
+    await removeFile(textVectorPath(hash));
 }
 
 /**
@@ -552,89 +561,89 @@ export async function scanFolder(dir, opts = {}) {
 }
 
 // ---------------------------------------------------------------- 文本缓存
+//
+// 与图像缓存完全同构：一个目录一份 t_<hash>.json + t_<hash>.vec（hash 与图像那份相同）。
+// 这不是为了"看起来整齐"，而是为了让失效范围等于写入范围：
+//   · 编码 A 目录只写 A 的两个文件，B 目录的缓存物理上不可能被覆盖或删掉；
+//   · 删某个目录的缓存就是删它自己的两个文件，不用重排整份清单、也不用搬向量；
+//   · 文本（caption / 文档天天改）与图像（基本不变）各自失效，互不牵连。
 
-const textCachePath = () => `${cacheDir()}/text.json`;
-const textVectorPath = () => `${cacheDir()}/text.tvec`;
+const textManifestPath = (hash) => `${cacheDir()}/t_${hash}.json`;
+const textVectorPath = (hash) => `${cacheDir()}/t_${hash}.vec`;
 
 // 内容哈希：条目内容没变就复用旧向量。格式必须与已有清单一致，否则全部重编。
 const textHash = (s) => fnv1a(s).toString(16);
 
-/**
- * 读文本清单，并把任务信息补全成 { task, space, taskId, taskName }。
- * 判断能不能复用看的是 `space`（文档侧前缀），不是完整的任务指纹：
- * 检索 / 问答 / 事实核查 / 代码检索的文档端完全一样，属于同一个空间，
- * 换查询写法的时侯文档向量不该被作废。
- * 老清单只有 `task`（query||doc）与 taskId，全部从指纹反查补出来，不需要重建。
- */
-async function readTextManifest() {
-    const d = await readJson(textCachePath());
-    if (!d || d.version !== TEXT_VERSION || !Array.isArray(d.items)) {
-        const info = getTaskInfo();
-        return {
-            version: TEXT_VERSION, dim: 0, items: [],
-            task: taskSignature(), space: info.doc, taskId: info.taskId, taskName: info.taskName,
-        };
+// 一条目在清单里的定位键：同路径、同类型、同起点
+const textItemKey = (it) => `${String(it.path).toLowerCase()}|${it.kind || "caption"}|${it.start || 0}`;
+
+/** 读某个目录自己的文本清单；不存在或版本不符都返回 null（当作没编过） */
+async function readTextManifestAt(hash) {
+    const d = await readJson(textManifestPath(hash));
+    return d && d.version === TEXT_VERSION ? d : null;
+}
+
+/** 列出所有目录级文本缓存（只读清单，不读向量；统计与载入都从这里出发） */
+async function listTextManifests() {
+    const out = [];
+    for (const e of await readDirSafe(cacheDir())) {
+        if (e.type !== "FILE" || !/^t_[0-9a-f]{8}\.json$/.test(e.entry)) continue;
+        const hash = e.entry.slice(2, 10);
+        const man = await readTextManifestAt(hash);
+        if (man) out.push({ hash, man });
     }
-    const info = taskInfoFromSignature(d.task);
-    return {
-        ...d,
-        space: d.space || info.doc,
-        taskId: d.taskId || info.taskId,
-        taskName: d.taskName || info.taskName,
-    };
+    return out;
 }
 
 // 文档侧前缀与当前选择不在同一个空间时，旧向量不能复用，也不能拿新前缀去查
 const spaceMatches = (man) => (man.space || "") === docSpaceOf();
 
-/** 文本缓存统计：条数、占用字节、索引空间是否与当前选择一致 */
+/**
+ * 文本缓存统计：跨所有目录级缓存汇总（只算当前索引空间里的那些）。
+ * spaceOk=false 表示有目录的缓存是用别的文档前缀编的，重建之后才会换过来。
+ */
 export async function textCacheStats() {
-    const d = await readTextManifest();
-    const st = await getStats(textVectorPath());
-    const docs = d.items.filter((it) => it.kind === "doc");
-    const docFiles = new Set(docs.map((it) => it.path.toLowerCase())).size;
+    const all = await listTextManifests();
+    const matched = all.filter((x) => spaceMatches(x.man));
+    const use = matched.length ? matched : all;
+    let bytes = 0;
+    for (const { hash } of use) {
+        const st = await getStats(textVectorPath(hash));
+        if (st) bytes += st.size || 0;
+    }
+    // 嵌套目录可能在两份缓存里各有一份条目，统计时去重
+    const items = [];
+    const seen = new Set();
+    for (const { man } of use) {
+        for (const it of man.items) {
+            const k = textItemKey(it);
+            if (seen.has(k)) continue;
+            seen.add(k);
+            items.push(it);
+        }
+    }
+    const docs = items.filter((it) => it.kind === "doc");
+    const head = use[0] ? use[0].man : null;
     return {
-        count: d.items.length,
-        caps: d.items.length - docs.length,
-        docFiles,
+        count: items.length,
+        caps: items.length - docs.length,
+        docFiles: new Set(docs.map((it) => String(it.path).toLowerCase())).size,
         pieces: docs.length,
-        bytes: (st && st.size) || 0,
-        space: d.space || "",
-        taskId: d.taskId || "",
-        taskName: d.taskName || "",
-        spaceOk: spaceMatches(d),
+        bytes,
+        dirs: use.length,
+        space: head ? head.space || "" : "",
+        taskId: head ? head.taskId || "" : "",
+        taskName: head ? head.taskName || "" : "",
+        spaceOk: all.length > 0 && matched.length === all.length,
     };
 }
 
-/** 清空文本缓存（图像缓存不受影响） */
+/** 清空文本缓存（所有目录的 t_*；图像缓存不受影响） */
 export async function clearTextCache() {
-    await removeFile(textCachePath());
-    await removeFile(textVectorPath());
-}
-
-/**
- * 按目录统计文本索引里的条目：文档文件数、文档片段数、caption 数。
- *
- * 目录归属用"最长前缀"匹配：`E:/a` 与 `E:/a/b` 同时在列表里时，
- * 后者里的文件只能算给 b，否则外层目录的数字会虚高。
- * 只读清单不读向量，几百毫秒内就能返回，刷新目录表时可以随手调。
- * @param {string[]} dirs 目录列表
- * @returns {Promise<Map<string, {docs:Set<string>, pieces:number, caps:number}>>} 键是统一后的目录小写形式
- */
-export async function textCountsByDir(dirs) {
-    const man = await readTextManifest();
-    // 长的目录先匹配，嵌套目录里的文件就算给内层，外层不会虚高
-    const keys = [...new Set((dirs || []).map(dirKey))].sort((a, b) => b.length - a.length);
-    const out = new Map(keys.map((k) => [k, { docs: new Set(), pieces: 0, caps: 0 }]));
-    for (const it of man.items) {
-        const p = dirKey(it.path);
-        const hit = keys.find((k) => p.startsWith(k + "/"));
-        if (!hit) continue;
-        const rec = out.get(hit);
-        if ((it.kind || "caption") === "doc") { rec.docs.add(p); rec.pieces++; }
-        else rec.caps++;
+    for (const e of await readDirSafe(cacheDir())) {
+        if (e.type !== "FILE" || !/^t_[0-9a-f]{8}\.(json|vec)$/.test(e.entry)) continue;
+        await removeFile(`${cacheDir()}/${e.entry}`);
     }
-    return out;
 }
 
 // 按总字符数切块：一条长文本自己占一块，短的凑满再发。
@@ -658,236 +667,317 @@ function chunkIndices(count, lenOf, maxChars) {
 }
 
 /**
+ * 按目录统计文本索引里的条目：文档文件数、文档片段数、caption 数。
+ *
+ * 一个目录一份缓存，直接读各自的清单即可；嵌套目录（E:/a 与 E:/a/b 都注册了）时，
+ * 外层文件里也包含内层文件，用"最长前缀"归属 + 去重，避免同一个文件被数两遍。
+ * 只读清单不读向量，几百毫秒内就能返回，刷新目录表时可以随手调。
+ * @param {string[]} dirs 目录列表
+ * @returns {Promise<Map<string, {docs:Set<string>, pieces:number, caps:number}>>} 键是统一后的目录小写形式
+ */
+export async function textCountsByDir(dirs) {
+    // 长的目录先匹配，嵌套目录里的文件就算给内层，外层不会虚高
+    const keys = [...new Set((dirs || []).map(dirKey))].sort((a, b) => b.length - a.length);
+    const out = new Map(keys.map((k) => [k, { docs: new Set(), pieces: 0, caps: 0 }]));
+    const seen = new Set();
+    for (const { man } of await listTextManifests()) {
+        for (const it of man.items) {
+            const p = dirKey(it.path);
+            const hit = keys.find((k) => p === k || p.startsWith(k + "/"));
+            if (!hit) continue;
+            const id = textItemKey(it);
+            if (seen.has(id)) continue;
+            seen.add(id);
+            const rec = out.get(hit);
+            if ((it.kind || "caption") === "doc") { rec.docs.add(p); rec.pieces++; }
+            else rec.caps++;
+        }
+    }
+    return out;
+}
+
+/**
  * 收集文本并编码进文本缓存。两类来源：
  *   1) 图片同名的 .txt —— 作为该图的 caption（kind: "caption"）
  *   2) 目录里的纯文本文件 —— 按长度切片（kind: "doc"），一片一条向量
- * 按内容哈希判断是否重编码；文档以"整个文件"为单位，文件一改整组重编。
+ *
+ * **一个目录一份缓存**：这里只写 dirs 里列出的目录的 t_<hash>.*，
+ * 别的目录的文件连读都不读 —— 切换目录再编码，永远动不到别人的缓存。
+ * 内容哈希相同就复用旧向量；文档以"整个文件"为单位，文件一改整组重编。
  * @param {string[]} dirs
  * @param {{onProgress?:Function, ragLen?:number}} opts
- * @returns {Promise<{encoded:number, caps:number, docFiles:number, pieces:number}>}
+ * @returns {Promise<{encoded:number}>} 本轮新编码的条目数（其余条目复用了旧向量）
  */
 export async function buildTextCache(dirs, opts = {}) {
     const { onProgress } = opts;
     const ragLen = Math.max(128, Math.floor(Number(opts.ragLen) || DEFAULT_RAG_LEN));
     // 前缀在这一刻定下来：整轮编码（可能几分钟）都用它，中途改选择也不会混进两份向量
     const info = getTaskInfo();
-    const manRaw = await readTextManifest();
-    // 索引空间（文档侧前缀）变了：旧向量虽然维度相同、但不在同一子空间，不能搬过来复用。
-    // 只在检索系内部换查询写法（检索↔问答↔事实核查↔代码）时空间不变，已有向量原样保留。
-    // RAG 长度变了，切片边界就全变，旧向量不能复用
-    const man = spaceMatches(manRaw) && manRaw.ragLen === ragLen
-        ? manRaw
-        : { version: TEXT_VERSION, dim: 0, items: [], task: `${info.query}||${info.doc}`, space: info.doc, ragLen };
+    const list = [];
+    const seenDir = new Set();
+    for (const d of dirs || []) {
+        const n = norm(d);
+        const k = dirKey(n);
+        if (seenDir.has(k)) continue;
+        seenDir.add(k);
+        list.push(n);
+    }
+    const agg = { encoded: 0 };
+    if (!list.length) return agg;
 
-    // 1) 枚举：图片（找同名 caption）与纯文本文件
-    const images = [];
-    const docPaths = [];
-    for (const dir of dirs) {
-        const files = await listFilesRecursiveParallel(norm(dir));
+    // 1) 枚举：逐目录列出候选文件；先把总数算出来，进度才有分母
+    const scans = [];
+    let scanTotal = 0;
+    for (const d of list) {
+        const files = await listFilesRecursiveParallel(d);
+        const images = [];
+        const docPaths = [];
         let perDir = 0;
         for (const f of files) {
             if (isImagePath(f)) { images.push(f); continue; }
             if (!isDocPath(f)) continue;
             if (++perDir <= DOC_MAX_FILES) docPaths.push(f);
             else if (perDir === DOC_MAX_FILES + 1) {
-                pushLogSafe(`文本文件超过 ${DOC_MAX_FILES} 个，只索引前 ${DOC_MAX_FILES} 个：${dir}`);
+                pushLogSafe(`文本文件超过 ${DOC_MAX_FILES} 个，只索引前 ${DOC_MAX_FILES} 个：${d}`);
             }
         }
+        // 与图片同名的 .txt 是 caption，不再当作文档重复编码
+        const stems = new Set(images.map((p) => p.replace(/\.[^.\/\\]+$/, "").toLowerCase()));
+        const realDocs = docPaths.filter(
+            (p) => !(/\.txt$/i.test(p) && stems.has(p.slice(0, -4).toLowerCase())),
+        );
+        scans.push({ dir: d, hash: hashPath(d), images, realDocs, caps: [], docUnits: [] });
+        scanTotal += images.length + realDocs.length;
     }
-    // 与图片同名的 .txt 是 caption，不再当作文档重复编码
-    const stems = new Set(images.map((p) => p.replace(/\.[^.\/\\]+$/, "").toLowerCase()));
-    const realDocs = docPaths.filter(
-        (p) => !(/\.txt$/i.test(p) && stems.has(p.slice(0, -4).toLowerCase())),
-    );
 
-    // 2) 读 caption（并发 16：每次都是一轮 IPC 往返，逐个 await 会把延迟叠起来）
-    let checked = 0;
-    const caps = await mapLimit(images, 16, async (img) => {
-        const cap = img.replace(/\.[^.\/\\]+$/, CAPTION_EXT);
-        const raw = await readTextFileSmart(cap);
-        if (onProgress && (++checked % 50 === 0)) {
-            onProgress({ phase: "text-scan", done: checked, total: images.length });
-        }
-        if (raw == null) return null;
-        const text = String(raw).trim().slice(0, CAPTION_MAX_CHARS);
-        if (!text) return null;
-        return { path: img, kind: "caption", h: textHash(text), texts: [{ start: 0, len: text.length, text }] };
-    });
-
-    // 3) 读文本文件并切片（并发 8：文件比 caption 大得多，并发太高会挤占前端线程）
-    let docDone = 0;
-    const docUnits = await mapLimit(realDocs, 8, async (p) => {
-        if (onProgress && (++docDone % 5 === 0)) {
-            onProgress({ phase: "text-scan", done: docDone, total: realDocs.length });
-        }
-        try {
-            const st = await getStats(p);
-            if (!st || (st.size || 0) > DOC_MAX_BYTES) return null;
-            const raw = await readTextFileSmart(p);
+    // 2) 读文本：caption 并发 16（每次都是一轮 IPC 往返），文档并发 8（文件大，别挤占前端线程）
+    let scanDone = 0;
+    for (const s of scans) {
+        const capBase = scanDone;
+        let capDone = 0;
+        s.caps = await mapLimit(s.images, 16, async (img) => {
+            const cap = img.replace(/\.[^.\/\\]+$/, CAPTION_EXT);
+            const raw = await readTextFileSmart(cap);
+            if (onProgress && (++capDone % 50 === 0)) {
+                onProgress({ phase: "text-scan", done: capBase + capDone, total: scanTotal });
+            }
             if (raw == null) return null;
-            const text = String(raw);
-            if (!text.trim()) return null;
-            const pieces = splitDoc(text, ragLen);
-            if (!pieces.length) return null;
-            return { path: p, kind: "doc", h: textHash(text), texts: pieces };
-        } catch (e) {
-            return null;
-        }
-    });
+            const text = String(raw).trim().slice(0, CAPTION_MAX_CHARS);
+            if (!text) return null;
+            return { path: img, kind: "caption", h: textHash(text), texts: [{ start: 0, len: text.length, text }] };
+        });
+        const docBase = capBase + s.images.length;
+        let docDone = 0;
+        s.docUnits = await mapLimit(s.realDocs, 8, async (p) => {
+            if (onProgress && (++docDone % 5 === 0)) {
+                onProgress({ phase: "text-scan", done: docBase + docDone, total: scanTotal });
+            }
+            try {
+                const st = await getStats(p);
+                if (!st || (st.size || 0) > DOC_MAX_BYTES) return null;
+                const raw = await readTextFileSmart(p);
+                if (raw == null) return null;
+                const text = String(raw);
+                if (!text.trim()) return null;
+                const pieces = splitDoc(text, ragLen);
+                if (!pieces.length) return null;
+                return { path: p, kind: "doc", h: textHash(text), texts: pieces };
+            } catch (e) {
+                return null;
+            }
+        });
+        scanDone = docBase + s.realDocs.length;
+        if (scanDone > scanTotal) scanTotal = scanDone;   // 枚举到读之间目录有变化时别让进度倒退
+    }
 
-    // 4) 目标条目：先 caption 后文档，各自按路径与偏移排序 —— 顺序固定，idx 才稳定
-    const units = [...caps.filter(Boolean), ...docUnits.filter(Boolean)];
-    const targets = [];
-    for (const u of units) {
-        for (const t of u.texts) {
-            targets.push({
-                path: u.path, kind: u.kind, h: u.h, start: t.start, len: t.len, text: t.text,
-                line: t.line || 1,
-                // 只留一小段预览：检索结果要显示"命中在哪"，但整片文本不该进清单
-                p: t.text.slice(0, 140),
+    // 3) 每个目录各自算目标条目：顺序固定（caption 在前、按路径与偏移排），idx 才稳定
+    for (const s of scans) {
+        const units = [...s.caps.filter(Boolean), ...s.docUnits.filter(Boolean)];
+        s.targets = [];
+        for (const u of units) {
+            for (const t of u.texts) {
+                s.targets.push({
+                    path: u.path, kind: u.kind, h: u.h, start: t.start, len: t.len, text: t.text,
+                    line: t.line || 1,
+                    // 只留一小段预览：检索结果要显示"命中在哪"，但整片文本不该进清单
+                    p: t.text.slice(0, 140),
+                });
+            }
+        }
+        s.targets.sort((a, b) => (a.path === b.path ? a.start - b.start : a.path.localeCompare(b.path)));
+
+        // 每个目录只跟自己上一次的缓存比：空间或切片长度变了，旧向量直接作废
+        s.old = await readTextManifestAt(s.hash);
+        const reusable = !!s.old && s.old.space === info.doc && s.old.ragLen === ragLen;
+        s.oldItems = reusable ? s.old.items : [];
+        s.dimOld = reusable ? (s.old.dim || 0) : 0;
+        s.oldFlat = null;
+        s.slots = new Array(s.targets.length).fill(null);
+        s.encoded = 0;
+        s.todo = s.targets.map((_, i) => i);   // 下一步把能复用的旧向量挑出去
+    }
+
+    // 4) 读各目录旧的 .vec（真有可复用条目时才读），能复用的直接把向量搬过来
+    for (const s of scans) {
+        if (!s.dimOld || !s.oldItems.length) continue;
+        const oldIdx = new Map(s.oldItems.map((it) => [textItemKey(it), it]));
+        if (s.targets.some((t) => oldIdx.get(textItemKey(t))?.h === t.h)) {
+            const buf = await readBinaryFile(textVectorPath(s.hash));
+            if (buf && buf.byteLength >= s.oldItems.length * s.dimOld * 2) {
+                s.oldFlat = unpackFlat(buf, s.oldItems.length, s.dimOld);
+            }
+        }
+        s.todo = [];
+        s.targets.forEach((t, i) => {
+            const o = oldIdx.get(textItemKey(t));
+            if (s.oldFlat && o && o.h === t.h) {
+                s.slots[i] = s.oldFlat.subarray(o.idx * s.dimOld, (o.idx + 1) * s.dimOld);
+            } else {
+                s.todo.push(i);
+            }
+        });
+    }
+
+    // 5) 编码：按目录依次发，进度用全局计数，界面上不会每个目录都从 0 开始
+    const encodeTotal = scans.reduce((n, s) => n + s.todo.length, 0);
+    let encodeDone = 0;
+    for (const s of scans) {
+        if (!s.todo.length) continue;
+        // 按总字符数分批：一批塞太多会超上下文（-c 4096），太少又浪费往返
+        const batches = chunkIndices(s.todo.length, (i) => s.targets[s.todo[i]].text.length, TEXT_CHUNK_CHARS)
+            .map((g) => g.map((i) => s.todo[i]));
+        for (const batch of batches) {
+            // 文档侧前缀：caption 与正文共用 document 模板（模型卡对检索语料的约定），
+            // 用整轮开始时定下的 info.doc，而不是"此刻的下拉框"
+            const vecs = await embedTexts(batch.map((i) => info.doc + s.targets[i].text));
+            for (let k = 0; k < batch.length; k++) {
+                const v = vecs[k];
+                encodeDone++;
+                if (!v || !v.length) continue;
+                if (s.dimOld && v.length !== s.dimOld) continue;
+                s.slots[batch[k]] = v;
+                s.encoded++;
+                agg.encoded++;
+            }
+            if (onProgress) onProgress({ phase: "text", done: encodeDone, total: encodeTotal });
+        }
+    }
+
+    // 6) 逐目录落盘：写自己的 .vec 与清单，别的目录一概不动
+    for (const s of scans) {
+        const had = s.oldItems.length;
+
+        const firstVec = s.slots.find((v) => v && v.length);
+        const dim = s.dimOld || (firstVec ? firstVec.length : 0);
+        const flat = new Float32Array(s.targets.length * dim);
+        const items = [];
+        let off = 0;
+        for (let i = 0; i < s.targets.length; i++) {
+            const v = s.slots[i];
+            if (!v || !v.length) continue;                // 编码失败的条目直接丢掉，不留空洞
+            flat.set(v, off);
+            items.push({
+                path: s.targets[i].path, kind: s.targets[i].kind, h: s.targets[i].h,
+                start: s.targets[i].start, len: s.targets[i].len, p: s.targets[i].p,
+                line: s.targets[i].line || 1, idx: items.length,
             });
+            off += dim;
         }
-    }
-    targets.sort((a, b) => (a.path === b.path ? a.start - b.start : a.path.localeCompare(b.path)));
 
-    // 5) 旧条目索引：路径 + 类型 + 偏移 定位同一条，内容哈希相同才能复用向量
-    const oldIdx = new Map();
-    for (const it of man.items) {
-        oldIdx.set(`${String(it.path).toLowerCase()}|${it.kind || "caption"}|${it.start || 0}`, it);
-    }
-    const needOld = targets.some((t) => {
-        const o = oldIdx.get(`${t.path.toLowerCase()}|${t.kind}|${t.start}`);
-        return o && o.h === t.h;
-    });
-    let oldFlat = null;
-    if (needOld && man.dim) {
-        const buf = await readBinaryFile(textVectorPath());
-        if (buf && buf.byteLength >= man.items.length * man.dim * 2) {
-            oldFlat = unpackFlat(buf, man.items.length, man.dim);
+        // 目录里没有可索引的文本了：缓存跟着删掉，别留一份空清单
+        if (!items.length) {
+            await removeFile(textVectorPath(s.hash));
+            await removeFile(textManifestPath(s.hash));
+            continue;
         }
+
+        const nextManifest = {
+            version: TEXT_VERSION, dir: s.dir, dim, items, ragLen,
+            task: `${info.query}||${info.doc}`, space: info.doc,
+            taskId: info.taskId, taskName: info.taskName,
+        };
+        // 条目全部复用旧向量时布局不变，就不重写 .vec；连任务信息都没变就什么都不写
+        const sameVec = !s.encoded && items.length === had;
+        const sameMeta = s.old && s.old.ragLen === ragLen && s.old.space === info.doc
+            && s.old.task === nextManifest.task && s.old.taskId === info.taskId
+            && s.old.taskName === info.taskName && s.old.dir === s.dir;
+        if (sameVec && sameMeta) continue;
+
+        if (!sameVec) await writeBinaryAtomic(textVectorPath(s.hash), packVectors(flat.subarray(0, off)));
+        await writeJson(textManifestPath(s.hash), nextManifest);
     }
-
-    // 6) 分流：能复用的直接搬旧向量，其余重新编码
-    const dimOld = man.dim || 0;
-    const slots = new Array(targets.length).fill(null);
-    const todo = [];
-    targets.forEach((t, i) => {
-        const o = oldIdx.get(`${t.path.toLowerCase()}|${t.kind}|${t.start}`);
-        if (oldFlat && o && o.h === t.h && typeof o.idx === "number") {
-            slots[i] = oldFlat.subarray(o.idx * dimOld, (o.idx + 1) * dimOld);
-        } else {
-            todo.push(i);
-        }
-    });
-
-    // 按总字符数分批：一批塞太多会超上下文（-c 4096），太少又浪费往返
-    const batches = chunkIndices(todo.length, (i) => targets[todo[i]].text.length, TEXT_CHUNK_CHARS)
-        .map((g) => g.map((i) => todo[i]));
-
-    let encoded = 0;
-    for (const batch of batches) {
-        // 文档侧前缀：caption 与正文共用 document 模板（模型卡对检索语料的约定），
-        // 用整轮开始时定下的 info.doc，而不是"此刻的下拉框"
-        const vecs = await embedTexts(batch.map((i) => info.doc + targets[i].text));
-        for (let k = 0; k < batch.length; k++) {
-            const v = vecs[k];
-            if (!v || !v.length) continue;
-            if (dimOld && v.length !== dimOld) continue;
-            slots[batch[k]] = v;
-            encoded++;
-        }
-        if (onProgress) onProgress({ phase: "text", done: encoded, total: todo.length });
-    }
-
-    const firstVec = slots.find((s) => s && s.length);
-    const dim = dimOld || (firstVec ? firstVec.length : 0);
-    const flat = new Float32Array(targets.length * dim);
-    const items = [];
-    let off = 0;
-    for (let i = 0; i < targets.length; i++) {
-        const v = slots[i];
-        if (!v || !v.length) continue;          // 编码失败的条目直接丢掉，不留空洞
-        flat.set(v, off);
-        items.push({
-            path: targets[i].path, kind: targets[i].kind, h: targets[i].h,
-            start: targets[i].start, len: targets[i].len, p: targets[i].p,
-            line: targets[i].line || 1, idx: items.length,
-        });
-        off += dim;
-    }
-
-    // 两个分支返回的统计口径一致，先算一次，免得改了一处忘了另一处
-    const stats = {
-        caps: caps.filter(Boolean).length,
-        docFiles: docUnits.filter(Boolean).length,
-        pieces: items.filter((it) => it.kind === "doc").length,
-    };
-    const nextManifest = {
-        version: TEXT_VERSION, dim: items.length ? dim : 0, items, ragLen,
-        task: `${info.query}||${info.doc}`, space: info.doc,
-        taskId: info.taskId, taskName: info.taskName,
-    };
-    const sameVectorLayout = !encoded && items.length === man.items.length && dim === (man.dim || 0)
-        && items.every((it, i) => {
-            const old = man.items[i];
-            return old && it.idx === old.idx && it.path === old.path && it.kind === (old.kind || "caption")
-                && it.start === (old.start || 0) && it.h === old.h;
-        });
-    const sameManifest = sameVectorLayout && JSON.stringify(nextManifest) === JSON.stringify({
-        ...man, version: TEXT_VERSION,
-    });
-
-    // 向量布局不变时保留 tvec；manifest 元数据变化则仍更新清单
-    if (sameManifest) return { encoded: 0, ...stats };
-
-    await createDirectory(cacheDir());
-    if (!sameVectorLayout && items.length && dim) {
-        const out = off === flat.length ? flat : flat.subarray(0, off);
-        if (!(await writeBinaryFile(textVectorPath(), packVectors(out)))) {
-            throw new Error("文本向量写入失败（磁盘空间或权限）");
-        }
-    } else if (!sameVectorLayout) {
-        await removeFile(textVectorPath());
-    }
-    await writeJson(textCachePath(), nextManifest);
-    return { encoded, ...stats };
+    return agg;
 }
 
 /**
- * 载入文本向量索引，形状与 buildIndex() 的单个 group 一致，可直接喂给 rank()。
- * items 与 paths 一一对应，额外带 kind/start/len，用来把命中的片段还原成"哪个文件、哪一段"。
+ * 载入文本向量索引：把所有目录级缓存合并成一份，形状与 buildIndex() 的单个 group 一致，
+ * 可直接喂给 rank()。items 与 paths 一一对应，额外带 kind/start/len，用来把命中的片段
+ * 还原成"哪个文件、哪一段"。
  *
+ * 合并时优先只取当前空间（文档侧前缀）的那几份；一份都不是当前空间的，
+ * 就全取回来并置 taskMismatch —— 只用来提示，不拒绝检索。
  * 索引自带的字段：
  *   space        文档侧前缀 = 这份索引所处的空间
  *   queryPrefix  建这份索引时用的查询前缀（空间不一致时的兜底）
  *   taskId/taskName  给界面显示「按什么任务建的」
- *   taskMismatch 当前选择的文档侧前缀与索引不同——只用来提示，不拒绝检索：
- *                拒绝的话，用户切一下下拉框就得把整份文本向量重编一遍，代价太大。
  * @returns {Promise<object|null>}
  */
 export async function loadTextVectors() {
-    const man = await readTextManifest();
-    const info = taskInfoFromSignature(man.task);
-    const meta = {
-        taskId: man.taskId || info.taskId,
-        taskName: man.taskName || info.taskName,
-        queryPrefix: info.query,
-        space: man.space || info.doc,
-        taskMismatch: !spaceMatches(man),
-    };
-    const n = man.items.length;
-    const dim = man.dim || 0;
-    if (!n || !dim) return null;
-    const buf = await readBinaryFile(textVectorPath());
-    if (!buf || buf.byteLength < n * dim * 2) return null;
-    const flat = unpackFlat(buf, n, dim);
+    const all = await listTextManifests();
+    if (!all.length) return null;
+    const cur = docSpaceOf();
+    const matched = all.filter((x) => spaceMatches(x.man));
+    const use = matched.length ? matched : all;
+
+    // 先确定维度：换过模型时各份的维度会不一致，维度对不上的那份跳过
+    let dim = 0;
+    const parts = [];
+    for (const { hash, man } of use) {
+        const n = man.items.length;
+        if (!n || !man.dim) continue;
+        if (!dim) dim = man.dim;
+        if (man.dim !== dim) continue;
+        const buf = await readBinaryFile(textVectorPath(hash));
+        if (!buf || buf.byteLength < n * dim * 2) continue;
+        parts.push({ man, flat: unpackFlat(buf, n, dim) });
+    }
+    if (!parts.length || !dim) return null;
+
+    // 合并：嵌套目录可能把同一个条目写进两份缓存，按路径+类型+起点去重
+    const items = [];
+    const paths = [];
+    const seen = new Set();
+    const flat = new Float32Array(parts.reduce((n, p) => n + p.man.items.length, 0) * dim);
+    let off = 0;
+    for (const p of parts) {
+        for (let i = 0; i < p.man.items.length; i++) {
+            const it = p.man.items[i];
+            const k = textItemKey(it);
+            if (seen.has(k)) continue;
+            seen.add(k);
+            flat.set(p.flat.subarray(i * dim, (i + 1) * dim), off);
+            items.push({ ...it, idx: items.length });
+            paths.push(it.path);
+            off += dim;
+        }
+    }
+    const count = items.length;
+    if (!count) return null;
+    const used = off === flat.length ? flat : flat.subarray(0, off);
+
+    const head = use[0].man;
+    const info = taskInfoFromSignature(head.task);
     return {
-        paths: man.items.map((it) => it.path),
-        items: man.items,
-        flat,
-        norms: normsOf(flat, n, dim),
+        paths,
+        items,
+        flat: used,
+        norms: normsOf(used, count, dim),
         dim,
-        count: n,
-        ...meta,
+        count,
+        taskId: head.taskId || info.taskId,
+        taskName: head.taskName || info.taskName,
+        queryPrefix: info.query,
+        space: head.space || info.doc,
+        taskMismatch: !matched.length,
     };
 }

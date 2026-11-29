@@ -48,20 +48,6 @@
     font-size: 13px;
 }
 
-.ss-foot-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-top: 8px;
-}
-
-.ss-foot-info {
-    flex: 1 1 auto;
-    font-size: 11px;
-    color: var(--text-dim);
-    text-align: right;
-}
-
 /* ---------------- 区块 ---------------- */
 
 .ss-block {
@@ -73,8 +59,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    margin-bottom: 8px;
-    font-size: 12px;
+    margin-bottom: 2px;
     font-weight: 600;
     color: var(--text-dim);
 }
@@ -99,8 +84,8 @@
 .ss-env-head {
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 6px 8px;
+    gap: 4px;
+    padding: 4px;
     min-height: 30px;
     font-size: 12px;
 }
@@ -133,14 +118,11 @@
     text-decoration: underline;
 }
 
-/* 区块标题右侧的轻量操作（「还原默认值」）：观感跟「详情」链接一致，
-   不抢标题的注意力，也就不必塞一个实心按钮进去 */
 .ss-head-link {
     flex: 0 0 auto;
-    padding: 0 2px;
-    border: 0;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
     background: none;
-    color: var(--accent, #0d6efd);
     font-size: 11px;
     font-weight: 400;
     cursor: pointer;
@@ -231,7 +213,7 @@
 
 .ss-directory {
     flex: 0 0 auto;
-    padding: 6px;
+    padding: 4px;
     border-bottom: 1px solid var(--border);
     background: var(--bg-panel);
 }
@@ -252,7 +234,7 @@
 .ss-table-head,
 .ss-folder-row {
     display: grid;
-    grid-template-columns: 20px minmax(0, 1fr) auto 40px 20px 40px 14px;
+    grid-template-columns: 20px minmax(0, 1fr) auto 40px 24px 40px 14px;
     gap: 1px;
     align-items: center;
     min-width: 0;
@@ -376,7 +358,6 @@ input.ss-path-input::placeholder {
 .ss-folder-budget {
     width: 100%;
     min-width: 0;
-    padding: 1px 2px;
     font-size: 11px;
     text-align: center;
     border: 1px solid var(--border);
@@ -504,8 +485,8 @@ input.ss-path-input::placeholder {
 
 .ss-field {
     display: grid;
-    grid-template-columns: auto 1fr 62px;
-    gap: 6px;
+    grid-template-columns: auto 1fr 54px;
+    gap: 4px;
     align-items: center;
     font-size: 12px;
 }
@@ -805,8 +786,10 @@ input.ss-path-input::placeholder {
     grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
     grid-auto-rows: max-content;
     align-content: start;
-    align-items: start;
+    /* 同一行的卡片拉齐到行高：图片卡片撑高的是 caption，文档卡片撑高的是正文 */
+    align-items: stretch;
     gap: 4px;
+    padding: 4px;
 }
 
 .ss-card {
@@ -829,6 +812,18 @@ input.ss-path-input::placeholder {
 /* 文本命中卡片跨两列：一句话截成 150px 宽就没法读了 */
 .ss-card-text {
     grid-column: span 2;
+    /* 高度对齐图像卡片的方形缩略图：两列宽 ≈ 两倍单列，取 5/3 让卡片略高于单列，
+       正好补上图像卡片下方那行文件名/路径。目的是同一行里两种卡片齐平，不再参差。 */
+    aspect-ratio: 5 / 3;
+    /* 宽度必须由网格轨道说了算：行高被 align-items: stretch 拉齐后，
+       若宽度还是 auto，aspect-ratio 会反过来按高度推出宽度（241 → 401px），
+       卡片就会横向溢出、压到右边的卡片上。 */
+    width: 100%;
+}
+
+/* 展开"其它命中"时不再锁高：否则命中列表会被裁在卡片里看不到 */
+.ss-card-text.is-expanded {
+    aspect-ratio: auto;
 }
 
 .ss-card-thumb {
@@ -845,7 +840,6 @@ input.ss-path-input::placeholder {
     justify-content: center;
     padding: 6px;
     font-size: 10px;
-    line-height: 1.4;
     color: var(--text-dim);
     word-break: break-all;
     text-align: center;
@@ -858,6 +852,7 @@ input.ss-path-input::placeholder {
     gap: 6px;
     min-width: 0;
     padding: 2px 4px 0;
+    flex: 0 0 auto;
 }
 
 .ss-ext {
@@ -885,23 +880,35 @@ input.ss-path-input::placeholder {
     font-size: 10px;
     color: var(--text-dim);
     display: -webkit-box;
-    -webkit-line-clamp: 2;
+    -webkit-line-clamp: 3;
     -webkit-box-orient: vertical;
     overflow: hidden;
     word-break: break-word;
 }
 
-/* 文档命中：原文是主角，给到五行；再长就看 tooltip */
+/* 文档命中：原文是主角，整段都在，放不下就在卡片里滚 */
 .ss-card-snippet.prominent {
     font-size: 11.5px;
+    padding: 2px;
     color: var(--text);
-    -webkit-line-clamp: 6;
+    display: block;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+/* 卡片展开后片段区不再吃掉增长的空间，留给命中列表，片段保持固定高度可滚 */
+.ss-card-text.is-expanded .ss-card-snippet.prominent {
+    flex: 0 0 auto;
+    height: 7.5em;
 }
 
 
 /* 同一文件的其它命中段 */
 .ss-hits {
     padding:2px;
+    flex: 0 0 auto;      /* 卡片锁高时别把它挤没 */
 }
 
 .ss-hits-toggle {
@@ -938,7 +945,7 @@ input.ss-path-input::placeholder {
     display: grid;
     grid-template-columns: auto auto minmax(0, 1fr);
     gap: 4px;
-    align-items: center;
+    align-items: start;
     padding: 2px;
     background: var(--bg-input);
     font-size: 10px;
@@ -948,7 +955,6 @@ input.ss-path-input::placeholder {
     display: flex;
     flex-direction: column;
     align-items: flex-end;
-    line-height: 1.25;
     color: var(--text-dim);
     font-variant-numeric: tabular-nums;
 }
@@ -993,18 +999,17 @@ input.ss-path-input::placeholder {
 .ss-card-meta {
     padding: 2px;
     min-width: 0;
+    flex: 0 0 auto;      /* 路径行不参与压缩，空间让给正文 */
 }
 
 .ss-card-name {
     font-size: 11px;
-    line-height: 1.4;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
 .ss-card-path {
-    margin-top: 1px;
     font-size: 10px;
     color: var(--text-dim);
     overflow: hidden;
@@ -1112,7 +1117,6 @@ input.ss-path-input::placeholder {
 
 .ss-cluster-snip {
     font-size: 10.5px;
-    line-height: 1.5;
     color: var(--text-dim);
     display: -webkit-box;
     -webkit-line-clamp: 3;

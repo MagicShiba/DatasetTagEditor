@@ -91,11 +91,11 @@
                     </div>
                     <div class="ss-field">
                         <label for="ss_th_txt" data-i18n="semantic.th_txt">文 → 文阈值</label>
-                        <input type="range" id="ss_th_txt_range" min="0" max="0.99" step="0.01" value="0.9">
-                        <input type="number" id="ss_th_txt" min="0" max="0.99" step="0.01" value="0.9">
+                        <input type="range" id="ss_th_txt_range" min="0" max="0.99" step="0.01" value="0.72">
+                        <input type="number" id="ss_th_txt" min="0" max="0.99" step="0.01" value="0.72">
                     </div>
                     <div class="ss-hint" data-i18n-title="semantic.hint_threshold_title"
-                         title="三种检索各用一个阈值；设为 0 表示不设限，只按相似度取前 N 个；图文同搜按各半融合">
+                         title="三种检索各用一个阈值；以图搜文沿用「文→图」阈值；设为 0 表示不设限，只按相似度取前 N 个；图文同搜按各半融合">
                         <span data-i18n="semantic.hint_threshold">三种检索各用各的阈值；0 = 不设限。</span>
                     </div>
 
@@ -149,7 +149,7 @@
                         </label>
                     </div>
                     <div class="ss-hint" data-i18n-title="semantic.hint_caption_title"
-                         title="勾选后不查图像向量，只在文本片段里找；这时用查询图检索也走这里（以图搜文）">
+                         title="勾选后不查图像向量，只在文本片段里找；这时用查询图检索也走这里（以图搜文）。切换只改检索范围，不会重建或清空文本缓存">
                         <span data-i18n="semantic.hint_caption">只搜文本：图片 caption 与 txt / md 文档。</span>
                     </div>
                 </section>
@@ -157,11 +157,6 @@
 
             <div class="ss-side-foot">
                 <button class="btn primary" id="ss_build" data-i18n="semantic.build">编码 / 更新缓存</button>
-                <div class="ss-foot-row">
-                    <button class="btn compact" id="ss_clear_text" data-i18n="semantic.clear_text"
-                            data-i18n-title="semantic.clear_text_title" title="只清文本向量缓存，图像缓存不受影响">清空文本缓存</button>
-                    <span class="ss-foot-info" id="ss_text_stats"></span>
-                </div>
             </div>
         </aside>
 

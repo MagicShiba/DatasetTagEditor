@@ -13,13 +13,13 @@ import {
 } from "./semBackend.js";
 import {
     listFolders, addFolder, removeFolder, scanFolder, loadFolder,
-    buildTextCache, loadTextVectors, clearTextCache, textCacheStats, textCountsByDir,
+    buildTextCache, loadTextVectors, textCacheStats, textCountsByDir,
     cacheDir, normsOf, DEFAULT_RAG_LEN,
 } from "./semCache.js";
 import { clusterIndex, classifyIndex } from "./semCluster.js";
 import { createFolderDrag } from "./folderDrag.js";
-import { mountDir, showFolderDialog, revealInExplorer, openWithDefaultApp, getStats, createDirectory, writeTextFile } from "./api.js";
-import { canonicalPath, dirKey, encodePathUrl, sleep, errText, getBasename as baseName, formatBytes as fmtBytes } from "./utils.js";
+import { mountDir, showFolderDialog, revealInExplorer, openWithDefaultApp, getStats, createDirectory, writeTextFile, readTextFileSmart } from "./api.js";
+import { canonicalPath, dirKey, encodePathUrl, sleep, errText, mapLimit, getBasename as baseName, formatBytes as fmtBytes } from "./utils.js";
 import { t as tr } from "./i18n.js";
 
 /** 本窗口的界面文案：键都在语言包的 [semantic] 分区下 */
@@ -40,8 +40,8 @@ const LINKS = {
 const DEFAULTS = {
     topk: 50,
     thImg: 0.8,              // 图找图
-    thTxtImg: 0.7,           // 文找图
-    thTxt: 0.9,              // 文找文
+    thTxtImg: 0.7,           // 文找图（以图搜文沿用这一档：都是跨模态比较，刻度可比）
+    thTxt: 0.72,             // 文找文：查询是短句、文档是长切片，命中明显低于短对短的 0.9
     clusterTh: 0.82,         // 聚类阈值：低于它的向量自成一类
     ragLen: DEFAULT_RAG_LEN, // 文档切片长度（字符）
 };
@@ -52,16 +52,17 @@ const state = {
     mounts: [],              // [{ dir, prefix }] 用于把本地路径拼成可显示的 URL
     topk: DEFAULTS.topk,
     thImg: DEFAULTS.thImg,   // 图找图
-    thTxtImg: DEFAULTS.thTxtImg,   // 文找图
+    thTxtImg: DEFAULTS.thTxtImg,   // 文找图（以图搜文沿用）
     thTxt: DEFAULTS.thTxt,   // 文找文
-    classifyTh: 0.5,         // 分类阈值：单独保留，避免跟着文找文的 0.9 变得几乎无匹配
+    classifyTh: 0.5,         // 分类阈值：单独保留，避免跟着文找文的阈值变得几乎无匹配
     clusterTh: DEFAULTS.clusterTh, // 聚类阈值：低于它的向量自成一类
     ragLen: DEFAULTS.ragLen, // 文档切片长度（字符）
     useCaption: false,
     busy: false,
-    cache: null,             // { paths, flat, norms, dim, count } 载入的检索索引
+    cache: null,             // { groups, dim, count } 载入的图像索引（按档位分组）
     textRaw: null,           // 文本向量索引（全量，未按勾选目录裁剪）
     textView: null,          // { sig, index } 裁到"当前勾选目录"的文本索引视图
+    docView: null,           // { sig, index } 再排除 caption 的文档视图（搜图模式的文本侧）
     lastQueryImage: "",      // 上次以图搜图的图片路径（搜索框左边的缩略图）
     labels: "",              // 分类标签原文，重启后还在
     enabledByDir: {},        // { 目录小写: 是否参与检索 }
@@ -101,10 +102,21 @@ function enabledDirKeys() {
     return state.folders.filter((f) => f.enabled).map((f) => dirKey(f.dir)).sort();
 }
 
-/** 文本索引失效：原始索引与"裁剪到勾选目录"的视图必须一起丢，否则视图还会拿旧数据 */
+/**
+ * 文本索引失效：原始索引与两个派生视图必须一起丢，否则视图还会拿旧数据。
+ *
+ * 只有"索引本身被换掉或含义变了"才该调用它 —— 这些是真正需要重建的场合：
+ *   · 编码 / 更新缓存之后（清单与向量已重写）
+ *   · 切片长度（ragLen）变化（旧片段边界对不上）
+ *   · 任务类型的文档侧前缀（索引空间）变化（旧向量不在同一子空间）
+ *   · 删除目录 / 更换目录、手动清空文本缓存
+ * 不该调用的：caption 开关（只切检索范围，缓存内容没变）、阈值 / topk / 目录勾选，
+ * 后者由 textView / docView 的签名自动重裁。
+ */
 function invalidateTextIndex() {
     state.textRaw = null;
     state.textView = null;
+    state.docView = null;
 }
 
 // 相似度打分全在 rankFused() 里（rank() 是单查询的特例）：查询向量归一化一次，
@@ -437,7 +449,6 @@ async function refreshFolders() {
         f.textCaps = t ? t.caps : 0;
     }
     renderFolders();
-    updateTextStats();
 }
 
 /**
@@ -552,7 +563,8 @@ function renderFolders() {
             : S("num_title").replace("{img}", String(imgCount)).replace("{doc}", String(docCount))
                 + (f.textPieces ? S("num_pieces").replace("{n}", String(f.textPieces)) : "")
                 + (f.textCaps ? S("num_caps").replace("{n}", String(f.textCaps)) : "")
-                + (f.bytes ? S("num_cache").replace("{size}", fmtBytes(f.bytes)) : "");
+                + (f.bytes ? S("num_cache").replace("{size}", fmtBytes(f.bytes)) : "")
+                + (f.textBytes ? S("num_text_cache").replace("{size}", fmtBytes(f.textBytes)) : "");
         row.appendChild(num);
 
         // 启用开关放在行尾：路径最需要宽度，开关是低频操作，放最后不抢视线
@@ -826,7 +838,7 @@ async function buildAll() {
                 ragLen: state.ragLen,
                 onProgress: (p) => showProgress(S("progress_text").replace("{done}", String(p.done)).replace("{total}", String(p.total)), 0.95),
             });
-            if (t) console.log("[semantic] 文本索引：", t);
+            if (t) console.log(`[semantic] 文本索引：新编码 ${t.encoded} 条`);
         } catch (e) {
             console.warn("[semantic] 文本索引更新失败：", e);
         }
@@ -851,28 +863,6 @@ function showPerfSummary(agg) {
         .replace("{decode}", sec(agg.decode || 0)).replace("{scale}", sec((agg.scale || 0) + (agg.jpeg || 0)));
     toast(S("perf_done").replace("{prep}", prep).replace("{infer}", sec(agg.infer))
         .replace("{scan}", sec(scanMs)).replace("{save}", sec(agg.pack + agg.save)));
-}
-
-async function updateTextStats() {
-    try {
-        const s = await textCacheStats();
-        const el = $("ss_text_stats");
-        if (!s.count) { el.textContent = S("text_none"); el.title = ""; return; }
-        const bits = [];
-        if (s.caps) bits.push(S("text_caps").replace("{n}", String(s.caps)));
-        if (s.docFiles) bits.push(S("text_docs").replace("{n}", String(s.docFiles)).replace("{p}", String(s.pieces)));
-        const name = taskLabelOf(s.taskId, s.taskName, true) || S("unknown_prefix");
-        // 索引空间属于索引本身：与左栏选择不一致时照样能检索，只是重建之后才会换空间
-        if (!s.spaceOk) {
-            el.textContent = `${bits.join(" · ")} · ${S("text_built_by").replace("{name}", name)}`;
-            el.title = S("text_other_space_title").replace("{name}", name).replace("{n}", String(s.count));
-            return;
-        }
-        el.textContent = `${bits.join(" · ")} · ${fmtBytes(s.bytes)}`;
-        el.title = S("text_title").replace("{n}", String(s.count)).replace("{name}", name);
-    } catch (e) {
-        $("ss_text_stats").textContent = "—";
-    }
 }
 
 // 任务提示：把当前实际使用的两条前缀原样列出来，并说清"换它要不要重建"
@@ -960,35 +950,77 @@ async function buildIndex() {
 // ---------------------------------------------------------------- 勾选范围
 
 /**
+ * 按行下标从索引里取子集：向量、路径、清单一起裁，idx 重排，norms 重算。
+ * 注意不能只过滤 paths：groupHits 用 idx 回查 items，三者必须同序。
+ * @param {object} src 索引（含 flat / items / paths / dim / count）
+ * @param {number[]} keep 要保留的原始行号
+ */
+function pickRows(src, keep) {
+    const { dim } = src;
+    const flat = new Float32Array(keep.length * dim);
+    const items = new Array(keep.length);
+    const paths = new Array(keep.length);
+    keep.forEach((srcIdx, dst) => {
+        flat.set(src.flat.subarray(srcIdx * dim, (srcIdx + 1) * dim), dst * dim);
+        items[dst] = { ...src.items[srcIdx], idx: dst };
+        paths[dst] = src.paths[srcIdx];
+    });
+    const out = {
+        ...src, flat, items, paths, count: keep.length,
+        norms: dim ? normsOf(flat, keep.length, dim) : new Float32Array(0),
+    };
+    delete out.fileCount;   // 原索引的文件数统计，裁完必须重算
+    return out;
+}
+
+/**
  * 把文本索引裁剪到"当前勾选目录"内。
  *
- * 文本缓存是全局单份的：取消勾选某个目录后，它的 caption / 文档条目还留在盘上，
- * 不裁就会混进结果里 —— 这就是"没勾选的目录也出现在结果中"的来源（图像索引按目录分包，
- * 天然只有勾选的那些；文本索引只有一个文件，必须在这里按路径过滤）。
- *
- * 注意不能只过滤 paths：groupHits 用 idx 回查 items，必须同时重建扁平数组并重排 idx。
+ * 文本缓存按目录分份，但载入时会把所有份合起来 —— 取消勾选某个目录后，它的
+ * caption / 文档条目仍在索引里，不裁就会混进结果。图像索引按目录各自成组，
+ * 本来就只加载勾选的那些，不需要这一步。
  */
 function clipTextIndex(raw, keys) {
     if (!raw || !raw.count) return raw;
-    const { dim } = raw;
     const keep = [];
     for (let i = 0; i < raw.count; i++) {
         const p = dirKey(raw.items[i] && raw.items[i].path);
         if (keys.some((k) => p.startsWith(k + "/"))) keep.push(i);
     }
-    if (keep.length === raw.count) return raw;   // 全在范围内，直接用原索引
-    const flat = new Float32Array(keep.length * dim);
-    const items = new Array(keep.length);
-    const paths = new Array(keep.length);
-    keep.forEach((src, dst) => {
-        flat.set(raw.flat.subarray(src * dim, (src + 1) * dim), dst * dim);
-        items[dst] = { ...raw.items[src], idx: dst };
-        paths[dst] = raw.paths[src];
-    });
-    return {
-        ...raw, flat, items, paths, count: keep.length,
-        norms: dim ? normsOf(flat, keep.length, dim) : new Float32Array(0),
-    };
+    return keep.length === raw.count ? raw : pickRows(raw, keep);   // 全在范围内就不复制
+}
+
+/**
+ * 索引里的文件数（与片段数区分：一个文档切了几十片，摘要里该报文件数）。
+ * 结果挂在索引对象上，只算一次；文本索引的条目数上万，每次检索都重算没必要。
+ */
+function fileCountOf(index) {
+    if (index.fileCount == null) {
+        index.fileCount = new Set(index.paths.map((p) => String(p).toLowerCase())).size;
+    }
+    return index.fileCount;
+}
+
+/**
+ * 文本索引里的「独立文档」条目（排除图片同名 caption）。
+ *
+ * 搜图模式忽略 caption 是为了打标：caption 是图像的附属文本，拿它当检索目标等于自己跟自己对。
+ * 但独立文档不属于图像，不该被一起忽略 —— 否则「文档占多数、只夹几张图」的目录里，
+ * 只要图像索引非空，文档就整批查不到（这就是"文本被忽略"的来源）。
+ */
+async function docIndex() {
+    const ti = await captionIndex();
+    if (!ti || !ti.count) return ti;
+    const sig = `${enabledDirKeys().join("|")}#${ti.count}`;
+    if (state.docView && state.docView.sig === sig) return state.docView.index;
+    const keep = [];
+    // 只认 kind === "doc"：caption 条目的 kind 是 caption，不能被当成文档放进来
+    for (let i = 0; i < ti.count; i++) if (ti.items[i].kind === "doc") keep.push(i);
+    let index = keep.length === ti.count ? ti : pickRows(ti, keep);
+    // 文件数与片段数是两回事：摘要里"共 N 个文件"要报文件数，别把切片数当文件数
+    index = { ...index, fileCount: fileCountOf(index) };
+    state.docView = { sig, index };
+    return index;
 }
 
 /**
@@ -1160,7 +1192,13 @@ function groupHits(hits, items) {
             g = { path: h.path, kind: it.kind || "image", score: h.score, hits: [] };
             map.set(key, g);
         }
-        g.hits.push({ score: h.score, start: it.start || 0, line: it.line || 1, p: it.p || "", idx: h.idx });
+        g.hits.push({
+            // path 每个片段都带一份：补全正文要按命中自己的文件回源读，
+            // 只有分组上有 path 不够用（hitsDetails 拿到的是一堆片段）
+            path: h.path,
+            score: h.score, start: it.start || 0, len: it.len || 0,
+            line: it.line || 1, p: it.p || "", idx: h.idx,
+        });
         if (h.score > g.score) g.score = h.score;
     }
     for (const g of map.values()) g.hits.sort((a, b) => b.score - a.score);
@@ -1182,29 +1220,87 @@ function renderResults(groups, note) {
         box.appendChild(emptyBox(S("empty_results")));
         return;
     }
-    for (const g of groups) box.appendChild(buildResultCard(g));
+    const pending = [];      // 需要回源补全正文的文档卡片
+    for (const g of groups) box.appendChild(buildResultCard(g, pending));
+    fillSnippets(pending);
 }
 
-// 命中原文：文档卡片把它当主体（多行），图片卡片只在有 caption 时补一小段
+/**
+ * 命中片段：文档卡片把它当主体（可滚动的多行），图片卡片只在有 caption 时补两行。
+ * 不加 title —— 挂上去的也是同一段被截断的预览，悬停看到的还是"没有下文"的文本，
+ * 反而把完整正文在卡片里读这件事掩盖了。
+ */
 function snippetBlock(text, prominent) {
     const sn = document.createElement("div");
     sn.className = "ss-card-snippet" + (prominent ? " prominent" : "");
     sn.textContent = text || S("snippet_empty");
-    sn.title = text || "";
     return sn;
 }
 
-// 同一文件的其它命中段：默认折叠，点标题展开
-function hitsDetails(hits, kind) {
+// ---------------------------------------------------------------- 片段正文补全
+
+// 清单里每片只存 140 字预览（semCache 的 p 字段），卡片显示全文得回源文件切
+const SNIPPET_CACHE_MAX = 120;
+const snippetCache = new Map();      // 文件路径(小写) → 全文
+
+/**
+ * 取某条命中的完整片段正文。
+ *
+ * 清单里的 p 是这一片的开头，用它定位比用 start 稳：切片时会 trim，起点会往后漂几个字符。
+ * 同一文件只读一次 —— 一个文件命中多段时，卡片共用这份正文。
+ * @param {{path:string,start:number,len:number,p:string}} h
+ */
+async function fullChunkText(h) {
+    const key = String(h.path).toLowerCase();
+    let raw = snippetCache.get(key);
+    if (raw === undefined) {
+        const got = await readTextFileSmart(h.path);
+        raw = got == null ? "" : String(got).replace(/\r\n?/g, "\n");
+        // 简单封顶：够覆盖一屏卡片就行，别把整批文档长期留在内存里
+        if (snippetCache.size >= SNIPPET_CACHE_MAX) snippetCache.clear();
+        snippetCache.set(key, raw);
+    }
+    if (!raw) return "";
+    const len = h.len || 0;
+    if (!len) return "";
+    const start = h.start || 0;
+    const head = h.p ? h.p.slice(0, 24) : "";
+    let at = -1;
+    if (head && raw.startsWith(head.slice(0, 8), start)) at = start;
+    else if (head) at = raw.indexOf(head);
+    if (at < 0) at = start;
+    return raw.slice(at, at + len).trim();
+}
+
+/**
+ * 把文档卡片的预览换成整片正文（并发 4：文件读取走 IPC，一次几十个会互相拖住）。
+ * 卡片在等待期间可能已被下一次检索替换，落笔前先确认还挂在文档里。
+ */
+async function fillSnippets(pending) {
+    if (!pending.length) return;
+    await mapLimit(pending, 4, async (p) => {
+        if (!p.el.isConnected) return;
+        const full = await fullChunkText(p.hit);
+        if (full && full.length > p.el.textContent.length) p.el.textContent = full;
+    });
+}
+
+/**
+ * 同一文件的其它命中段：默认折叠，点标题展开。
+ * 文档卡片的第 1 段已经在上面当正文显示了，这里从第 2 段开始列，避免同一段出现两次。
+ * @param {number} offset 序号起点（跳过的那几段），只影响左侧序号显示
+ */
+function hitsDetails(hits, kind, offset = 0) {
     const wrap = document.createElement("div");
     wrap.className = "ss-hits";
     const btn = document.createElement("button");
     btn.className = "ss-hits-toggle";
-    btn.textContent = S("hits_more").replace("{n}", String(hits.length - 1));
+    btn.textContent = S("hits_more").replace("{n}", String(hits.length));
     const list = document.createElement("div");
     list.className = "ss-hits-list";
     list.hidden = true;
 
+    const texts = [];        // 与 hits 同序的文本节点，稍后补全整段（清单里只有预览）
     hits.forEach((h, i) => {
         const line = document.createElement("div");
         line.className = "ss-hit";
@@ -1213,7 +1309,7 @@ function hitsDetails(hits, kind) {
         // 两行：第一行只有序号数字；第二行是原文行号（文档片段才有）
         const ord = document.createElement("span");
         ord.className = "ss-hit-ord";
-        ord.textContent = String(i + 1);
+        ord.textContent = String(i + 1 + offset);
         pos.appendChild(ord);
         if (kind === "doc") {
             const ln = document.createElement("span");
@@ -1228,26 +1324,42 @@ function hitsDetails(hits, kind) {
         const txt = document.createElement("span");
         txt.className = "ss-hit-text";
         txt.textContent = h.p || "…";
-        txt.title = h.p || "";
         line.appendChild(pos);
         line.appendChild(sc);
         line.appendChild(txt);
         list.appendChild(line);
+        texts.push(txt);
     });
+    // 展开后每段也补成整段原文，2 行放不下时可以滚，不必再靠 tooltip 看残缺预览。
+    // 只对文档做：caption 的正文在 .txt 里，回源读图片文件只会读到乱码。
+    if (kind === "doc") {
+        mapLimit(hits, 4, async (h, i) => {
+            const full = await fullChunkText(h);
+            if (full && texts[i].isConnected) texts[i].textContent = full;
+        });
+    }
 
     btn.addEventListener("click", (e) => {
         e.stopPropagation();          // 别把"展开"当成"打开文件"
         list.hidden = !list.hidden;
         btn.textContent = list.hidden
-            ? S("hits_more").replace("{n}", String(hits.length - 1))
+            ? S("hits_more").replace("{n}", String(hits.length))
             : S("hits_collapse");
+        // 卡片默认锁高（和图像卡片齐平），展开后要放开，否则列表会被裁在卡片里
+        const card = btn.closest(".ss-card");
+        if (card) card.classList.toggle("is-expanded", !list.hidden);
     });
     wrap.appendChild(btn);
     wrap.appendChild(list);
     return wrap;
 }
 
-function buildResultCard(g) {
+/**
+ * 一张结果卡片。
+ * @param {object} g groupHits 聚合出来的一组
+ * @param {Array} [pending] 需要回源补全正文的卡片 {el, hit}，由 renderResults 统一补
+ */
+function buildResultCard(g, pending) {
     const isDoc = g.kind === "doc";
     const card = document.createElement("div");
     card.className = "ss-card" + (isDoc ? " ss-card-text" : "");
@@ -1272,7 +1384,10 @@ function buildResultCard(g) {
         head.appendChild(name);
         head.appendChild(score);
         card.appendChild(head);
-        card.appendChild(snippetBlock(top.p, true));
+        const code = snippetBlock(top.p, true);
+        card.appendChild(code);
+        // 预览只有 140 字，正文要靠回源补全（卡片先出来，补全后原地替换）
+        if (pending && top.len > String(top.p).length) pending.push({ el: code, hit: top });
     } else {
         const url = imageUrlOf(g.path);
         if (url) {
@@ -1312,7 +1427,9 @@ function buildResultCard(g) {
 
     // 图片（caption 命中）的说明文字放在 meta 之后，先看到图再看到文字
     if (!isDoc && top.p) card.appendChild(snippetBlock(top.p, false));
-    if (g.hits.length > 1) card.appendChild(hitsDetails(g.hits, g.kind));
+    // 第 1 段已经是卡片主体（文档当正文、图片当缩略图），列表只列其余的，
+    // 否则同一段会在卡片里出现两遍
+    if (g.hits.length > 1) card.appendChild(hitsDetails(g.hits.slice(1), g.kind, isDoc ? 1 : 0));
 
     // 单击打开看原图；右键在资源管理器中定位（避免单击就弹资源管理器窗口）
     bindOpen(card, g.path);
@@ -1453,31 +1570,105 @@ async function searchByText(q) {
     const text = String(q || "").trim();
     if (!text) { toast(S("need_query")); return; }
     await ensureBackendReady();
-    const index = await buildIndex();
-    if (!index.count) {
-        // 目录里只有文档、没有图片向量：自动退到文本检索，不必让用户再找开关
+
+    // 两路一起查：图像向量 + 文本索引里的独立文档（caption 在搜图模式下仍然忽略）。
+    // 只按"图像索引是否为空"决定查哪边，会让文档多、图片少的目录把文档整批漏掉 ——
+    // 只要夹一张图，文字就再也查不到那些文档。
+    const imgIndex = await buildIndex();
+    const docs = await docIndex();
+    const hasImg = !!imgIndex.count;
+    const hasDoc = !!(docs && docs.count);
+    if (!hasImg && !hasDoc) {
+        // 两边都没有向量：可能只建了 caption，交给文本检索给出明确提示
         await searchByCaption(text);
         return;
     }
 
     showProgress(S("progress_encode_query"), 0.3);
     try {
-        // 文本找图是跨模态检索：图像向量不带前缀，查询侧固定用检索前缀。
-        // 左栏的任务选择只作用于文本索引，不参与这里 —— 否则拿「聚类/分类」
-        // 前缀去编码一条找图查询，分数会整体偏低。
-        const [vec] = await embedTexts([retrievalQueryText(text)]);
-        if (!vec) throw new Error(S("err_query_embed"));
+        // 两路前缀不同：文本找图是跨模态检索，图像向量不带前缀、查询侧固定用检索前缀；
+        // 文档侧跟索引空间走（左栏的任务选择只影响文本索引，不参与找图）。
+        const inputs = [];
+        if (hasImg) inputs.push(retrievalQueryText(text));
+        if (hasDoc) inputs.push(queryPrefixFor(docs) + text);
+        const vecs = await embedTexts(inputs);
+        const vecImg = hasImg ? vecs[0] : null;
+        const vecDoc = hasDoc ? vecs[hasImg ? 1 : 0] : null;
+        if ((hasImg && !vecImg) || (hasDoc && !vecDoc)) throw new Error(S("err_query_embed"));
+
         showProgress(S("progress_compare"), 0.7);
         await sleep(0);
-        // 文本向量只有一个，各档位共用它（文本本身没有预算概念）
-        const hits = rankMixed(() => vec, index, state.thTxtImg, state.topk);
-        const note = S("note_text_to_image").replace("{q}", text).replace("{hits}", String(hits.length))
-            .replace("{total}", String(index.count)).replace("{th}", String(state.thTxtImg));
+
+        const lists = [];
+        if (hasImg) {
+            // 文本向量只有一个，各档位共用它（文本本身没有预算概念）
+            const hits = rankMixed(() => vecImg, imgIndex, state.thTxtImg, state.topk);
+            lists.push({ kind: "image", th: state.thTxtImg, total: imgIndex.count, groups: groupHits(hits, null) });
+        }
+        if (hasDoc) {
+            // 先取全部命中再按文件聚合：一个文档切成几十片时，先截断会被同一文件霸榜
+            const raw = rank(vecDoc, docs, state.thTxt, docs.count);
+            lists.push({ kind: "doc", th: state.thTxt, total: docs.fileCount || docs.count, groups: groupHits(raw, docs.items) });
+        }
+
+        const merged = mergeScoped(lists).slice(0, state.topk);
+        const note = S("note_text_to_image").replace("{q}", text)
+            .replace("{scale}", scopeText(lists)).replace("{th}", thText(lists));
         showProgress(S("progress_done"), 1);
-        renderResults(groupHits(hits, null), note);
+        renderResults(merged, note);
     } finally {
         setTimeout(hideProgress, 200);
     }
+}
+
+/**
+ * 以图搜文档时的"贴近最高分"带宽。
+ *
+ * 跨模态到长文档的分数整体被压低、且分布很近：8865 片文档里 p50 0.63、p90 0.69、p99 0.71，
+ * 单张图的最高分只有 0.75 上下。绝对阈值切在这条曲线上等于按百分比捞尾巴，
+ * 阈值 0.7 会放进 100~500 片。取本路 top1 减去 0.02 作相对线，实测保留 16~43 片。
+ */
+const DOC_BAND = 0.02;
+
+/**
+ * 合并来自不同索引的结果。
+ *
+ * 两路分数不在同一量级（文→图 多在 0.55~0.75，文→文 在 0.7~0.9），直接按原始分排序
+ * 等于按索引排序；这里按"到各自阈值的比例"排，刚好达标都是 1.0，才谈得上可比。
+ * @param {{groups:Array, th:number}[]} lists
+ */
+function mergeScoped(lists) {
+    const out = [];
+    for (const { groups, th } of lists) {
+        for (const g of groups) out.push({ ...g, rel: th > 0 ? g.score / th : g.score });
+    }
+    out.sort((a, b) => b.rel - a.rel);
+    return out;
+}
+
+/** 结果摘要里的检索范围：查到哪几路就报哪几路，别把没查的也写上去 */
+function scopeText(lists) {
+    return lists.map((l) => S(l.kind === "image" ? "scope_images" : "scope_docs")
+        .replace("{hits}", String(l.groups.length))
+        .replace("{total}", String(l.total))).join(" / ");
+}
+
+/**
+ * 阈值说明：只查一路就只写那个数，两路都查才写"图 x · 文 y"。
+ *
+ * 数值取自各路实际用的阈值，而不是再按模式猜一遍 —— 文本检索是 文→图 / 文→文，
+ * 以图搜图是 图→图 / 图→文，两种组合的数字不一样，写成箭头形式才不会看错。
+ * @param {Array} lists 每一路都带自己的 th
+ * @param {"text"|"image"} mode 查询侧是文字还是图片，只影响文案里的箭头方向
+ */
+function thText(lists, mode = "text") {
+    if (lists.length > 1) {
+        const img = lists.find((l) => l.kind === "image");
+        const doc = lists.find((l) => l.kind === "doc");
+        return S(mode === "image" ? "th_pair_image" : "th_pair")
+            .replace("{img}", String(img.th)).replace("{txt}", String(doc.th));
+    }
+    return String(lists.length ? lists[0].th : 0);
 }
 
 /**
@@ -1502,26 +1693,61 @@ async function encodeQueryImage(budgets, path) {
 // 索引里出现过的档位（去重）。同一档位编出来的向量基准一致，不同档位必须分开比。
 const imageBudgets = (index) => [...new Set(index.groups.map((g) => g.budget))];
 
+/**
+ * 以图搜图：图像索引（图→图）+ 文本索引里的独立文档（图→文）两路一起查。
+ *
+ * 和文本检索对称。忽略 caption 是为了打标（caption 与图像同名，拿它当结果等于自己跟自己比），
+ * 但独立文档不属于图像，不该因为目录里夹了几张图就被一起丢掉 —— 那样的目录
+ * 图像索引非空，文档整批进不了检索，正是"文本被忽略"的来源。
+ * caption 在本模式仍然不参与，要它请用「以图搜文」。
+ */
 async function searchByImage(path) {
     if (!path) return;
     await ensureBackendReady();
-    const index = await buildIndex();
-    if (!index.count) { toast(S("no_index_short")); return; }
+    const imgIndex = await buildIndex();
+    const docs = await docIndex();
+    const hasImg = !!imgIndex.count;
+    const hasDoc = !!(docs && docs.count);
+    if (!hasImg && !hasDoc) {
+        // 只有 caption 可查（图片还没编码）：退回「以图搜文」，比直接报无索引有用
+        await searchImageToText(path);
+        return;
+    }
+
+    // 文档侧用当前档位的向量比对，和图像索引的档位可能重合，最后去重只编一次
+    const docBudget = getTokenBudget();
+    const imgBudgets = hasImg ? imageBudgets(imgIndex) : [];
+    const budgets = [...new Set([...imgBudgets, ...(hasDoc ? [docBudget] : [])])];
 
     showProgress(S("progress_encode_query_img"), 0.3);
     try {
-        const budgets = imageBudgets(index);
         const vecByBudget = await encodeQueryImage(budgets, path);
         showProgress(S("progress_compare"), 0.7);
         await sleep(0);
-        const hits = rankMixed((b) => vecByBudget.get(b), index, state.thImg, state.topk);
-        const mixed = budgets.length > 1
-            ? S("mixed_precision").replace("{list}", budgets.map((b) => `${b || "?"}t`).join("/"))
+
+        const lists = [];
+        if (hasImg) {
+            const hits = rankMixed((b) => vecByBudget.get(b), imgIndex, state.thImg, state.topk);
+            lists.push({ kind: "image", th: state.thImg, total: imgIndex.count, groups: groupHits(hits, null) });
+        }
+        if (hasDoc) {
+            // 图→文与文→图同为跨模态，共用同一档阈值；但绝对阈值在长文档索引上不灵：
+            // 实测 8865 片文档、单张截图 top1 ≈ 0.75，而 p99 就有 0.71 —— 0.7 一刀会放进
+            // 100~500 片噪声，把图像结果挤出去。所以再叠一个相对条件：只留贴近本路最高分的片段。
+            const all = rank(vecByBudget.get(docBudget), docs, 0, docs.count);
+            const cut = all.length ? Math.max(state.thTxtImg, all[0].score - DOC_BAND) : state.thTxtImg;
+            const raw = all.filter((h) => h.score >= cut);
+            lists.push({ kind: "doc", th: state.thTxtImg, total: docs.fileCount || docs.count, groups: groupHits(raw, docs.items) });
+        }
+
+        const merged = mergeScoped(lists).slice(0, state.topk);
+        const mixed = imgBudgets.length > 1
+            ? S("mixed_precision").replace("{list}", imgBudgets.map((b) => `${b || "?"}t`).join("/"))
             : "";
-        const note = S("note_image_to_image").replace("{name}", baseName(path)).replace("{hits}", String(hits.length))
-            .replace("{total}", String(index.count)).replace("{th}", String(state.thImg)).replace("{mixed}", mixed);
+        const note = S("note_image_to_image").replace("{name}", baseName(path))
+            .replace("{scale}", scopeText(lists)).replace("{th}", thText(lists, "image")).replace("{mixed}", mixed);
         state.lastQueryImage = path;
-        renderResults(groupHits(hits, null), note);
+        renderResults(merged, note);
     } finally {
         setTimeout(hideProgress, 200);
     }
@@ -1532,8 +1758,10 @@ async function searchByImage(path) {
  *
  * 可行性来自模型本身：EmbeddingGemma 的图像与文本向量落在同一个空间里——
  * 「文找图」走的正是这条跨模态通道，反过来把图像向量和文本向量算余弦同样成立。
- * 差别只在分数基准：文本侧带任务前缀、图像侧不带，所以阈值取文本索引那一档（文→文），
- * 不借「文→图」的 0.7，否则会捞回一批分数虚高的片段。
+ * 阈值借「文→图」那一档：两者都是跨模态比较，分数刻度可比。实测 21 组真实
+ * 图-caption 对，命中分均值 0.80（最低 0.71），而不相关对最高能到 0.78，
+ * 可用的缝在 0.72–0.75。文→文的阈值是按「短句查长切片」定的，另一个量级，
+ * 直接拿来用会把结果整批滤掉。
  *
  * 实用边界：caption 是"一眼能说出的话"，效果最好；长文档片段语义更散，
  * 命中率会明显下降，属于正常现象而不是实现问题。
@@ -1556,7 +1784,7 @@ async function searchImageToText(path) {
         await sleep(0);
 
         // 先取全部命中再按文件聚合：一个文档切成几十片时，先截断会被同一文件霸榜
-        const raw = rank(vec, index, state.thTxt, index.count);
+        const raw = rank(vec, index, state.thTxtImg, index.count);
         const groups = groupHits(raw, index.items);
         const hits = groups.slice(0, state.topk);
         const folded = raw.length > groups.length ? S("folded").replace("{n}", String(raw.length - groups.length)) : "";
@@ -1564,7 +1792,7 @@ async function searchImageToText(path) {
         renderResults(
             hits,
             S("note_image_to_text").replace("{name}", baseName(path)).replace("{hits}", String(hits.length))
-                .replace("{total}", String(groups.length)).replace("{th}", String(state.thTxt)).replace("{folded}", folded),
+                .replace("{total}", String(groups.length)).replace("{th}", String(state.thTxtImg)).replace("{folded}", folded),
         );
     } finally {
         setTimeout(hideProgress, 200);
@@ -1578,62 +1806,80 @@ async function searchImageToText(path) {
  * 图像侧无前缀、文字侧用检索前缀，两条查询向量本来就同处一个多模态空间，
  * 各自与库里每条向量算余弦，再按各半权重相加（阈值同样按权重混）。
  *
- * 索引选择与单模态一致：默认图像索引；勾了「只比对文本索引」或图像索引为空时退到文本索引，
- * 这时图像向量是"跨模态查文本"，对 caption 依然有效。
+ * 范围：图像索引与文档索引都查，两路结果按各自阈值归一后合并。
+ * 原来的实现是"图像索引非空就只查图像"，文档占多数的目录里文字等于查不到任何文档。
+ * 勾了「只比对文本索引」时相反：只查文本索引（caption 与文档都在里面）。
  */
 async function searchHybrid(text, path) {
     await ensureBackendReady();
-    let index = null;
-    let source = "image";
+    // 搜图模式查「图像 + 文档」，caption 仍然忽略；文本索引模式只查文本索引
+    const textIdx = await captionIndex();
+    const legs = [];
     if (!state.useCaption) {
         const img = await buildIndex();
-        if (img.count) index = img;
+        if (img.count) legs.push({ kind: "image", index: img, total: img.count });
+        const docs = await docIndex();
+        if (docs && docs.count) legs.push({ kind: "doc", index: docs, total: docs.fileCount || docs.count });
+    } else if (textIdx && textIdx.count) {
+        legs.push({ kind: "doc", index: textIdx, total: fileCountOf(textIdx) });
     }
-    if (!index) {
-        const ti = await captionIndex();
-        if (ti && ti.count) { index = ti; source = "text"; }
-    }
-    if (!index) { toast(NO_INDEX_MSG(), true); return; }
+    if (!legs.length) { toast(NO_INDEX_MSG(), true); return; }
 
     showProgress(S("progress_encode_text"), 0.25);
     try {
-        const [textVec] = await embedTexts([
-            (source === "text" ? queryPrefixFor(index) : retrievalQueryText(text)) + text,
-        ]);
-        if (!textVec) throw new Error(S("err_text_embed"));
+        // 两路的文字前缀不同（图像侧固定检索前缀），一次批量编完
+        const textVecs = await embedTexts(legs.map((l) => (l.kind === "image"
+            ? retrievalQueryText(text)
+            : queryPrefixFor(textIdx) + text)));
+        if (textVecs.some((v) => !v)) throw new Error(S("err_text_embed"));
 
-        // 图像索引按档位分别编码查询图（同档位比才公平）；文本索引只要一条当前档位的向量
-        const budgets = source === "image" ? imageBudgets(index) : [getTokenBudget()];
-        const vecByBudget = await encodeQueryImage(budgets, path);
-
-        // 图像索引里：图向量查图库用「图找图」，文向量查图库用「文找图」；
-        // 文本索引里两侧都是文对文，统一用「文找文」。
-        const thImg = source === "image" ? state.thImg : state.thTxt;
-        const thTxt = source === "image" ? state.thTxtImg : state.thTxt;
-        const makeParts = (imgVec) => normalizeParts([
-            { vec: imgVec, w: 0.5, th: thImg },
-            { vec: textVec, w: 0.5, th: thTxt },
-        ]);
-        const th = fusedTh([{ w: 0.5, th: thImg }, { w: 0.5, th: thTxt }]);
+        // 查询图按档位各编一次：两路都用得上，合并成一份预算清单只编一遍
+        const budgets = new Set();
+        for (const leg of legs) {
+            if (leg.kind === "image") imageBudgets(leg.index).forEach((b) => budgets.add(b));
+            else budgets.add(getTokenBudget());
+        }
+        const vecByBudget = await encodeQueryImage([...budgets], path);
 
         showProgress(S("progress_compare"), 0.7);
         await sleep(0);
 
-        // 先在全部命中上做文件级聚合再截断：一个文档切成几十片时，先截 topk 会被同一文件霸榜
-        const raw = source === "image"
-            ? rankMixedFused((b) => makeParts(vecByBudget.get(b)), index, th, state.topk)
-            : rankFused(makeParts(vecByBudget.get(budgets[0])), index, th, index.count);
-        const groups = groupHits(raw, index.items);
-        const hits = source === "image" ? groups : groups.slice(0, state.topk);
-        const folded = source === "image" ? "" : S("folded").replace("{n}", String(raw.length - groups.length));
-        const scale = (source === "image" ? S("scope_images") : S("scope_docs"))
-            .replace("{hits}", String(hits.length))
-            .replace("{total}", String(source === "image" ? index.count : groups.length));
+        const lists = [];
+        let foldedPieces = 0;
+        for (let i = 0; i < legs.length; i++) {
+            const leg = legs[i];
+            const textVec = textVecs[i];
+            // 图像索引里：图向量查图库用「图找图」，文向量查图库用「文找图」；
+            // 文本索引里：图向量查文本就是「以图搜文」，与 searchImageToText 同档（文→图阈值），
+            // 文向量查文本仍是「文找文」。
+            const thImg = leg.kind === "image" ? state.thImg : state.thTxtImg;
+            const thTxt = leg.kind === "image" ? state.thTxtImg : state.thTxt;
+            const makeParts = (imgVec) => normalizeParts([
+                { vec: imgVec, w: 0.5, th: thImg },
+                { vec: textVec, w: 0.5, th: thTxt },
+            ]);
+            const th = fusedTh([{ w: 0.5, th: thImg }, { w: 0.5, th: thTxt }]);
+
+            // 先在全部命中上做文件级聚合再截断：一个文档切成几十片时，先截 topk 会被同一文件霸榜
+            const raw = leg.kind === "image"
+                ? rankMixedFused((b) => makeParts(vecByBudget.get(b)), leg.index, th, state.topk)
+                : rankFused(makeParts(vecByBudget.get(getTokenBudget())), leg.index, th, leg.index.count);
+            const groups = groupHits(raw, leg.kind === "image" ? null : leg.index.items);
+            foldedPieces += raw.length - groups.length;
+            lists.push({ kind: leg.kind, th, total: leg.total, groups });
+        }
+
+        const hits = mergeScoped(lists).slice(0, state.topk);
+        const folded = foldedPieces > 0 ? S("folded").replace("{n}", String(foldedPieces)) : "";
+        const byKind = (k) => lists.find((l) => l.kind === k);
+        const thNote = byKind("image") && byKind("doc")
+            ? S("fused_th_pair").replace("{img}", byKind("image").th.toFixed(2)).replace("{doc}", byKind("doc").th.toFixed(2))
+            : S("fused_th").replace("{th}", lists[0].th.toFixed(2));
         state.lastQueryImage = path;
         renderResults(
             hits,
-            S("note_hybrid").replace("{q}", text).replace("{name}", baseName(path)).replace("{scale}", scale)
-                .replace("{th}", th.toFixed(2)).replace("{folded}", folded),
+            S("note_hybrid").replace("{q}", text).replace("{name}", baseName(path))
+                .replace("{scale}", scopeText(lists)).replace("{th}", thNote).replace("{folded}", folded),
         );
     } finally {
         setTimeout(hideProgress, 200);
@@ -1651,10 +1897,8 @@ async function runSearch() {
     try {
         if (text && img) { await searchHybrid(text, img); return; }
         if (img) {
-            if (state.useCaption) { await searchImageToText(img); return; }
-            const idx = await buildIndex();
-            if (!idx.count) { await searchImageToText(img); return; }
-            await searchByImage(img);
+            if (state.useCaption) await searchImageToText(img);
+            else await searchByImage(img);
             return;
         }
         if (!text) {
@@ -1957,14 +2201,6 @@ function setupUI() {
         try { await buildAll(); } catch (e) { toast(errText(e), true); hideProgress(); }
     });
 
-    $("ss_clear_text").addEventListener("click", async () => {
-        if (state.busy) { toast(S("busy_still")); return; }
-        await clearTextCache();
-        invalidateTextIndex();
-        await updateTextStats();
-        toast(S("text_cleared"));
-    });
-
     $("ss_search").addEventListener("click", runSearch);
 
     $("ss_query").addEventListener("keydown", (e) => {
@@ -2058,11 +2294,12 @@ function setupUI() {
         taskSel.value = id;
         customInput.hidden = id !== "custom";
         saveSettings();
-        invalidateTextIndex();            // 空间变了要重新载入（不一致时仍按索引自己的前缀检索）
+        const sameSpace = !!prevSpace && prevSpace === docSpaceOf();
+        // 同空间只换了查询写法：索引里的向量和前缀都还能用，不必丢掉重新载入
+        // （文本索引动辄上千万向量，重读一次要几秒）。只有空间真的变了才失效。
+        if (prevSpace && !sameSpace) invalidateTextIndex();
         updateTaskHint();
         renderEnv();
-        await updateTextStats();
-        const sameSpace = !!prevSpace && prevSpace === docSpaceOf();
         toast(!prevSpace
             ? S("task_done_new")
             : sameSpace
@@ -2085,10 +2322,20 @@ function setupUI() {
 
     const capChk = $("ss_use_caption");
     capChk.checked = state.useCaption;
-    capChk.addEventListener("change", () => {
+    // 这个开关只决定"查不查图像向量"，不碰文本缓存：
+    // 文本索引里 caption 与文档一直都在，切换只是换检索范围，不需要重建，更不该清空。
+    capChk.addEventListener("change", async () => {
         state.useCaption = capChk.checked;
         saveSettings();
-        if (state.useCaption) toast(S("caption_mode_on"));
+        if (!state.useCaption) return;
+        // 已有文本索引就直接沿用；只有确实没有索引时才提示去编码
+        let count = 0;
+        try { count = (await textCacheStats()).count || 0; } catch (e) { /* 读不到按没有处理 */ }
+        if (count) {
+            toast(S("caption_mode_on_reuse").replace("{n}", String(count)));
+        } else {
+            toast(S("caption_mode_on"));
+        }
     });
 
     // 拖拽图片入窗口直接以图搜图
