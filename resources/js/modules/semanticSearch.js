@@ -29,9 +29,8 @@ const $ = (id) => document.getElementById(id);
 
 // LMS 与模型的相关链接：缺什么就引导到哪里
 const LINKS = {
-    lms: "https://lmstudio.ai/",
+    lms: "https://lmstudio.ai/download",
     model: "https://huggingface.co/ggml-org/embeddinggemma-2-GGUF/tree/main",
-    runtime: "https://lmstudio.ai/docs/cli/runtime",
 };
 
 // 检索设置的出厂值：「还原默认值」和首次运行的初值共用这一份，
@@ -267,7 +266,6 @@ function renderEnv() {
         const act = document.createElement("div");
         act.className = "ss-env-actions";
         act.appendChild(linkButton(S("env_download_lms"), LINKS.lms));
-        act.appendChild(linkButton(S("env_runtime_docs"), LINKS.runtime));
         body.appendChild(act);
     } else {
         const backend = backends[0];
