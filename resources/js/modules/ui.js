@@ -1700,15 +1700,20 @@ function initExtraTools() {
             windowArg: "similar_finder",
         });
     });
-    // 语义搜索：同样是独立窗口，后端（llama-server）由该窗口自己拉起与关闭。
-    // 带上当前选中的图，进去就能直接以图搜图（没有选中图时留空）。
+    // 语义搜索：初始图片通过 storage 传递，避免 URL 中的 & 截断原生窗口参数。
     const semanticSearchBtn = document.getElementById("btn_open_semantic_search");
-    if (semanticSearchBtn) semanticSearchBtn.addEventListener("click", () => {
+    if (semanticSearchBtn) semanticSearchBtn.addEventListener("click", async () => {
+        const seedImage = app.gallerySelectedPath || "";
+        try {
+            if (seedImage) await Neutralino.storage.setData("semantic_search_init_data", seedImage);
+            else await Neutralino.storage.removeData("semantic_search_init_data");
+        } catch (e) {
+            console.warn("语义搜索初始图片写入失败", e);
+        }
         openChildWindow("/semantic_search.html", {
             title: t("extra_tools.semantic_search_title"),
             width: 1180, height: 820, minWidth: 900, minHeight: 560,
             windowArg: "semantic_search",
-            query: app.gallerySelectedPath ? `&image=${encodeURIComponent(app.gallerySelectedPath)}` : "",
         });
     });
     // 图像分辨率调整：页面内浮窗，载入当前画廊选中的图像

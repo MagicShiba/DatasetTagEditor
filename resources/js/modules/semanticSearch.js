@@ -2353,6 +2353,17 @@ function setupUI() {
     });
 }
 
+/** 读取主窗口传来的初始图片；读后即删，避免下次打开误用旧图。 */
+async function takeSeedImage() {
+    try {
+        const seed = await Neutralino.storage.getData("semantic_search_init_data");
+        await Neutralino.storage.removeData("semantic_search_init_data");
+        if (seed) return seed;
+    } catch (e) { /* 兼容 storage 不可用的启动环境 */ }
+    // 兼容旧版主窗口仍通过查询参数传图的情况。
+    return new URLSearchParams(window.location.search).get("image") || "";
+}
+
 /** 初始化：设置 → 环境 → 目录 → 界面 */
 export async function initSemanticSearch() {
     await loadSettings();
@@ -2368,7 +2379,7 @@ export async function initSemanticSearch() {
         : S("not_searched");
 
     // 从主程序带过来的选中图：直接以图搜图，省去再选一次文件
-    const seed = new URLSearchParams(window.location.search).get("image");
+    const seed = await takeSeedImage();
     if (seed) {
         $("ss_summary").textContent = S("summary_seed").replace("{name}", baseName(seed));
         try {
