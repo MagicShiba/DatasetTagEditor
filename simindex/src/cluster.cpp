@@ -77,13 +77,19 @@ inline float colorDist(const ImageRec& a, const ImageRec& b) {
 
 // 档位里的颜色阈值按新口径重新标定过：
 // 0.15≈容忍 30° 以内的整体偏色，0.22≈50°，0.40≈90°，100 等于不设限。
+//
+// 0 档是真正的"完全一致"：四项阈值全 -1，buildGroups 于是跳过感知哈希，
+// 只输出逐字节比对确认过的分组。以前 0 档是"三项哈希距离都为 0"，
+// 那只是哈希碰撞意义上的相同——改一个像素、重新压一次 JPEG 都可能全 0，
+// 差一点点但不是同一份文件也会被当成完全一致，所以整体后移一档。
 Preset presetOf(int mode) {
     switch (mode) {
-        case 0: return {"完全一致", 0, 0, 0, 100};
-        case 1: return {"几乎一致", 4, 6, 8, 15};
-        case 2: return {"标准", 8, 10, 12, 22};
-        case 3: return {"宽松", 12, 12, 16, 40};
-        case 4: return {"构图相似", 16, 16, 20, 100};
+        case 0: return {"完全一致", -1, -1, -1, -1};
+        case 1: return {"几乎完全一致", 0, 0, 0, 100};
+        case 2: return {"几乎一致", 4, 6, 8, 15};
+        case 3: return {"标准", 8, 10, 12, 22};
+        case 4: return {"宽松", 12, 12, 16, 40};
+        case 5: return {"构图相似", 16, 16, 20, 100};
         default: return {"标准", 8, 10, 12, 22};
     }
 }

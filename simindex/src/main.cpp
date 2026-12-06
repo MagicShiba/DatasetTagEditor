@@ -42,7 +42,7 @@ void usage() {
         "  --proot <路径>     加入受保护根目录（可重复，文件不参与自动删除）\n"
         "  --exclude <路径>   排除某个子目录（整棵跳过，可重复）\n"
         "  --exname <通配>    按目录名排除，支持 * 和 ?（可重复）\n"
-        "  --mode <0-4>       0=完全一致 1=几乎一致 2=标准(默认) 3=宽松 4=构图相似\n"
+        "  --mode <0-5>       0=完全一致(逐字节) 1=几乎完全一致 2=几乎一致 3=标准(默认) 4=宽松 5=构图相似\n"
         "  --threads <N>      解码线程数，默认取 CPU 核数（上限 8）\n"
         "  --cache <目录>     索引缓存目录，默认 <应用根>\\cache\\simindex\n"
         "  --out <文件>       结果 JSON 路径，默认 simindex_result.json\n"
@@ -122,12 +122,15 @@ int runCli(int argc, wchar_t** argv) {
     }
     if (opt.cacheDir.empty()) opt.cacheDir = defaultCacheDir();
     outFile = normPath(outFile);
-    if (opt.mode < 0 || opt.mode > 4) opt.mode = 2;
+    if (opt.mode < 0 || opt.mode > 5) opt.mode = 3;
 
     const Preset preset = presetOf(opt.mode);
-    printf("扫描档位: %s (pHash<=%d dHash<=%d wHash<=%d %s)\n",
-           preset.name, preset.ph, preset.dh, preset.wh,
-           preset.colorPct < 0 ? "忽略颜色" : "颜色项启用");
+    if (preset.ph < 0 && preset.dh < 0 && preset.wh < 0 && preset.colorPct < 0)
+        printf("扫描档位: %s (只比对文件内容，逐字节相同才算重复)\n", preset.name);
+    else
+        printf("扫描档位: %s (pHash<=%d dHash<=%d wHash<=%d %s)\n",
+               preset.name, preset.ph, preset.dh, preset.wh,
+               preset.colorPct < 0 ? "忽略颜色" : "颜色项启用");
 
     ConsoleSink sink;
     ScanOutcome out;

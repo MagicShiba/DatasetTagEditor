@@ -436,8 +436,10 @@ void handleStartJob(SOCKET s, const HttpReq& req) {
             if (e.isStr() && !e.s.empty()) opt.exNames.push_back(fromUtf8(e.s));
         }
     }
-    opt.mode = (int)v.number("mode", 2);
-    if (opt.mode < 0 || opt.mode > 4) opt.mode = 2;
+    opt.mode = (int)v.number("mode", 3);
+    if (opt.mode < 0 || opt.mode > 5) opt.mode = 3;
+    // 完全一致档：只比对文件内容，下面的阈值即使传了也不生效
+    opt.exactOnly = v.boolean("exactOnly", false);
     opt.threads = (int)v.number("threads", 0);
     opt.keepSecondary = v.boolean("keepSecondary", false);
     opt.useCache = v.boolean("useCache", true);
@@ -453,10 +455,7 @@ void handleStartJob(SOCKET s, const HttpReq& req) {
             sendErr(s, 400, "Bad Request", "阈值超出范围（哈希 0..64，颜色 0..100，-1 表示关闭）");
             return;
         }
-        if (ph < 0 && dh < 0 && wh < 0 && cp < 0) {
-            sendErr(s, 400, "Bad Request", "至少需要启用一项相似度判定条件");
-            return;
-        }
+        // 四项全 -1 是合法组合：等于"完全一致"档，只保留逐字节相同的分组
         opt.customTh = true;
         opt.th.name = "自定义";
         opt.th.ph = ph;

@@ -219,9 +219,11 @@ std::string runScan(const ScanOptions& opt, ProgressSink* sink, ScanOutcome& out
     out = ScanOutcome();
     ScanStats& st = out.st;
 
-    // 自定义阈值优先；没设过就用档位预设
-    const Preset preset = opt.customTh ? opt.th : presetOf(opt.mode);
-    st.mode = opt.mode;
+    // 完全一致档只做逐字节比对（四项 -1 让分组阶段跳过感知哈希）；
+    // 其余情况自定义阈值优先，没设过就用档位预设
+    Preset preset = opt.exactOnly ? Preset{"完全一致", -1, -1, -1, -1}
+                                  : (opt.customTh ? opt.th : presetOf(opt.mode));
+    st.mode = opt.exactOnly ? 0 : opt.mode;
     st.modeName = preset.name;
     st.ph = preset.ph;
     st.dh = preset.dh;

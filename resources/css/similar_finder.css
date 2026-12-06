@@ -182,7 +182,20 @@
 }
 .sf-root-path-input:focus, .sf-exclude-input:focus { border-color: var(--accent); outline: none; background: var(--bg-input); }
 .sf-root-path-input::placeholder { color: var(--text-dim); opacity: 0.7; }
-.sf-excluded .sf-root-path-input, .sf-exclude-input, .sf-exclude-status { color: var(--danger); }
+.sf-exclude-input, .sf-exclude-status { color: var(--danger); }
+/* 排除：路径画删除线，表示这棵目录被从扫描里剔掉 */
+.sf-root-off .sf-root-path-input {
+    color: var(--danger);
+    text-decoration: line-through;
+    text-decoration-thickness: 1px;
+    opacity: 0.85;
+}
+/* 不参与：整行灰掉，只表示这一行不提交，不做删除线 */
+.sf-root-skip { opacity: 0.5; }
+.sf-root-skip .sf-root-path-input { color: var(--text-dim); }
+/* 状态按钮按状态上色：参与=正常，排除=红，不参与=淡 */
+.sf-state-off.btn { color: var(--danger); border-color: var(--danger); background: var(--danger-soft); }
+.sf-state-skip.btn { color: var(--text-dim); background: transparent; }
 .sf-exclude-status { text-align: center; font-size: 11px; }
 .sf-state-toggle.btn {
     min-width: 0; width: 100%; padding: 0 3px; min-height: 20px;
@@ -275,6 +288,8 @@
 /* 关掉的项整体变淡，表示不参与判定 */
 .sf-th-row.sf-th-off { opacity: 0.55; }
 .sf-th-row.sf-th-off .sf-th-num { cursor: not-allowed; }
+/* 完全一致档：四项条件整体不参与（后端做逐字节比对），整块再压暗一点 */
+.sf-th-list.sf-th-exact { opacity: 0.7; }
 
 .sf-check-row {
     display: flex;

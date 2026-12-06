@@ -25,7 +25,10 @@ struct ScanOptions {
     std::vector<std::wstring> exPaths;   // 绝对路径排除（整棵跳过）
     std::vector<std::wstring> exNames;   // 目录名通配排除，如 *_备份
     std::wstring cacheDir;
-    int  mode = 2;          // 0=完全一致 1=几乎一致 2=标准 3=宽松 4=构图相似
+    // 0=完全一致（逐字节） 1=几乎完全一致 2=几乎一致 3=标准 4=宽松 5=构图相似
+    int  mode = 3;
+    // 完全一致档：只比对文件内容，不做感知哈希聚类（阈值与 customTh 都不参与）
+    bool exactOnly = false;
     // 自定义阈值：customTh 为真时忽略 mode 预设，直接用 th（各项 -1 表示不参与判定）
     bool   customTh = false;
     Preset th{"自定义", -1, -1, -1, -1};

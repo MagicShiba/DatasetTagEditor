@@ -36,19 +36,24 @@ const $ = (id) => document.getElementById(id);
 // 四项判定条件：on=是否参与，val=允许的最大差异；预设档位只改 val
 const TH_KEYS = ["phash", "dhash", "whash", "color"];
 const TH_MAX = { phash: 64, dhash: 64, whash: 64, color: 100 };
-// 内置档位的数值（0=完全一致 … 4=构图相似）；颜色 100% 等于不设限
-// 颜色口径：0.15 ≈ 容忍 30° 以内整体偏色，0.22 ≈ 50°，0.40 ≈ 90°
+// 档位版本：配置里带 v 说明档位表已是新版。旧配置的 mode 要整体 +1，
+// 因为 0 档已经改成"逐字节比对"，多出来一档"几乎完全一致"。
+const MODE_VERSION = 2;
+const EXACT_MODE = 0;        // 完全一致：只比对文件内容，四项哈希条件不参与
+const DEFAULT_MODE = 3;      // 标准
+// 内置档位的数值（1=几乎完全一致 … 5=构图相似）；0 档没有数值
+// 颜色口径：0.15 ≈ 容忍 30° 以内整体偏色，0.22 ≈ 50°，0.40 ≈ 90°，100 等于不设限
 const PRESET_VALUES = {
-    0: { phash: 0, dhash: 0, whash: 0, color: 100 },
-    1: { phash: 4, dhash: 6, whash: 8, color: 15 },
-    2: { phash: 8, dhash: 10, whash: 12, color: 22 },
-    3: { phash: 12, dhash: 12, whash: 16, color: 40 },
-    4: { phash: 16, dhash: 16, whash: 20, color: 100 },
+    1: { phash: 0, dhash: 0, whash: 0, color: 100 },
+    2: { phash: 4, dhash: 6, whash: 8, color: 15 },
+    3: { phash: 8, dhash: 10, whash: 12, color: 22 },
+    4: { phash: 12, dhash: 12, whash: 16, color: 40 },
+    5: { phash: 16, dhash: 16, whash: 20, color: 100 },
 };
 
 const state = {
-    roots: [],              // [{ path, protected, excludes: [] }]
-    mode: 2,                // 最近一次选用的预设档位（手改数值后仅作说明用）
+    roots: [],              // [{ path, st, protected, excludes: [] }]
+    mode: DEFAULT_MODE,     // 最近一次选用的预设档位（手改数值后仅作说明用）
     keepSecondary: false,
     skipProtectedOnly: false,   // 忽略整组都是受保护图像的组（无可删副本）
     scanning: false,
@@ -64,6 +69,7 @@ const state = {
         whash: { on: true, val: 12 },
         color: { on: true, val: 22 },
     },
+    scanMode: null,         // 本次结果用的档位（完全一致档只显示逐字节相同的组）
     cached: 0,              // 上次扫描命中的缓存张数（只用于摘要显示）
     view: "grid",           // 结果显示方式：grid 缩略图 / list 列表
 };
@@ -105,6 +111,16 @@ function toast(msg, kind = "info") {
 // 目录编辑态：左栏加宽、显示状态列与排序按钮；浏览结果时收起，把空间让给图片
 let dirEditing = false;
 
+// 目录行状态：on=参与扫描 / off=排除（路径画删除线，整棵目录交给后端的排除列表）
+// skip=不参与（整行灰掉，这一行完全不提交，目录留在索引里不动）
+const ROOT_STATES = ["on", "off", "skip"];
+const nextRootState = (st) => ROOT_STATES[(ROOT_STATES.indexOf(st) + 1) % ROOT_STATES.length];
+function rootStateText(st) {
+    if (st === "off") return F("state_off");
+    if (st === "skip") return F("state_skip");
+    return F("state_on");
+}
+
 function setDirEditing(on) {
     const next = !!on;
     if (next === dirEditing) return;
@@ -122,12 +138,19 @@ function setDirEditing(on) {
 function applySavedState(o) {
     if (!o || !Array.isArray(o.roots)) return;
     state.roots = o.roots.filter((r) => r && r.path).map((r) => ({
-        path: String(r.path), protected: !!r.protected, main: !!r.main,
-        scan: r.scan !== false, scanLevel: r.scanLevel !== false,
+        path: String(r.path),
+        // 新版存 st（on/off/skip）；旧版只有 scan 布尔，false 视为“排除”
+        st: ROOT_STATES.includes(r.st) ? r.st : (r.scan === false ? "off" : "on"),
+        protected: !!r.protected, main: !!r.main,
+        scanLevel: r.scanLevel !== false,
         scanChildren: r.scanChildren !== false, uniqueOnly: !!r.uniqueOnly,
         excludes: Array.isArray(r.excludes) ? r.excludes.map(String) : [],
     }));
-    if (typeof o.mode === "number") state.mode = o.mode;
+    if (typeof o.mode === "number") {
+        // 旧配置的档位整体后移一位（0 档改成了逐字节比对）
+        const m = o.v === MODE_VERSION ? o.mode : o.mode + 1;
+        state.mode = Math.max(0, Math.min(5, m));
+    }
     state.keepSecondary = !!o.keepSecondary;
     state.skipProtectedOnly = !!o.skipProtectedOnly;
     if (o.view === "list" || o.view === "grid") state.view = o.view;
@@ -152,6 +175,7 @@ async function loadState() {
 // 串行落盘，防止快速连续点击让旧快照覆盖新设置
 function saveState() {
     const snapshot = JSON.stringify({
+        v: MODE_VERSION,
         roots: state.roots, mode: state.mode, keepSecondary: state.keepSecondary,
         skipProtectedOnly: state.skipProtectedOnly,
         view: state.view, th: state.th,
@@ -193,11 +217,16 @@ function renderRoots() {
         path.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); path.blur(); } });
         row.appendChild(path);
 
-        row.classList.toggle("sf-excluded", r.scan === false);
-        const status = el("button", "btn compact sf-state-toggle", r.scan === false ? F("state_excluded") : F("state_included"));
+        row.classList.toggle("sf-root-off", r.st === "off");
+        row.classList.toggle("sf-root-skip", r.st === "skip");
+        const status = el("button", "btn compact sf-state-toggle sf-state-" + r.st, rootStateText(r.st));
         status.title = F("state_toggle_title");
-        status.setAttribute("aria-pressed", String(r.scan !== false));
-        status.addEventListener("click", () => { r.scan = r.scan === false; saveState(); renderRoots(); });
+        status.setAttribute("aria-pressed", String(r.st === "on"));
+        status.addEventListener("click", () => {
+            r.st = nextRootState(r.st);
+            saveState();
+            renderRoots();
+        });
         row.appendChild(status);
 
         // 后面几列只在编辑态显示（CSS 里按 sf-col-opt 隐藏）
@@ -319,7 +348,7 @@ async function pickRootPath(i) {
 function addEmptyRoot() {
     setDirEditing(true);
     state.roots.push({
-        path: "", protected: false, scan: true, main: false,
+        path: "", st: "on", protected: false, main: false,
         scanLevel: true, uniqueOnly: false, scanChildren: true, excludes: [],
     });
     renderRoots();
@@ -347,9 +376,13 @@ async function pickExcludePath(i, k) {
 
 // 说明文案在取用时才翻译：模块加载时语言包还没读进来，写死在对象里会冻成键名
 const modeDesc = (mode) => {
-    const key = ["preset_desc_0", "preset_desc_1", "preset_desc_2", "preset_desc_3", "preset_desc_4"][mode];
+    const key = ["preset_desc_0", "preset_desc_1", "preset_desc_2",
+                 "preset_desc_3", "preset_desc_4", "preset_desc_5"][mode];
     return key ? F(key) : "";
 };
+
+// 完全一致档：只比对文件内容，四项哈希条件不参与
+const isExactMode = () => state.mode === EXACT_MODE;
 
 // 阈值数值限制在各项的合理范围内
 function clampTh(key, v) {
@@ -359,38 +392,48 @@ function clampTh(key, v) {
     return Math.max(0, Math.min(max, n));
 }
 
-// 预设档位：只改四项数值，不改变“启用/禁用”
+// 预设档位：只改四项数值，不改变“启用/禁用”；完全一致档没有数值，保留原值方便切回
 function applyPreset(mode) {
-    const p = PRESET_VALUES[mode] || PRESET_VALUES[2];
+    const p = PRESET_VALUES[mode];
+    if (!p) return;
     for (const k of TH_KEYS) state.th[k].val = clampTh(k, p[k]);
 }
 
-// 当前数值是否与所选预设一致（手改过就提示“自定义”）
+// 当前数值是否与所选预设一致（手改过就提示“自定义”）；完全一致档不使用数值
 function presetMatches(mode) {
+    if (mode === EXACT_MODE) return true;
     const p = PRESET_VALUES[mode];
     return !!p && TH_KEYS.every((k) => state.th[k].val === p[k]);
 }
 
-// 比“标准”还松就用宽松口径：不自动勾选，逼着人工确认
+// 比“标准”还松就用宽松口径：不自动勾选，逼着人工确认（完全一致档最严，不算松）
 function isLooseThresholds() {
-    const lim = PRESET_VALUES[2];
+    if (isExactMode()) return false;
+    const lim = PRESET_VALUES[DEFAULT_MODE];
     return TH_KEYS.some((k) => state.th[k].on && state.th[k].val > lim[k]);
 }
 
 // 把 state 里的阈值写回四个控件
 function syncThUI() {
+    const exact = isExactMode();
     document.querySelectorAll(".sf-th-row").forEach((row) => {
         const cfg = state.th[row.dataset.key];
         if (!cfg) return;
+        const onBox = row.querySelector(".sf-th-on");
         const range = row.querySelector(".sf-th-range");
         const num = row.querySelector(".sf-th-num");
-        row.querySelector(".sf-th-on").checked = cfg.on;
+        // 完全一致档按文件内容比对，四项条件整体不参与（值留着，切回别的档还能用）
+        const off = !cfg.on || exact;
+        onBox.checked = cfg.on && !exact;
+        onBox.disabled = exact;
         range.value = String(cfg.val);
         num.value = String(cfg.val);
         // 关掉的项把滑块和数字框一起禁用，避免误以为还在生效
-        range.disabled = num.disabled = !cfg.on;
-        row.classList.toggle("sf-th-off", !cfg.on);
+        range.disabled = num.disabled = off;
+        row.classList.toggle("sf-th-off", off);
     });
+    // 整块变淡并加一句说明，说明“这一档不看这些条件”
+    document.querySelector(".sf-th-list").classList.toggle("sf-th-exact", exact);
 }
 
 // 把 state.th 写回控件，并刷新档位说明（数值手改过就显示“自定义”）
@@ -419,6 +462,9 @@ function setScanning(on) {
     btn.classList.toggle("primary", !on);
     $("sf_clear_cache").disabled = on;   // 扫描中不允许清缓存（后端也会拒绝）
 
+    // 解锁后要按档位重新算一遍禁用态：完全一致档的四项条件本来就该是灰的
+    if (!on) updateModeUI();
+
     refreshSummary();              // 扫描中禁用“全选/自动选择/删除”，顺手刷新按钮状态
 }
 
@@ -428,19 +474,19 @@ async function startScan() {
         try { await api("/job/cancel", { method: "POST" }); toast(F("cancelling"), "warn"); } catch (e) { toast(e.message, "error"); }
         return;
     }
-    // 空行（新加但没填路径）不参与扫描
-    const usable = state.roots.filter((r) => r.scan !== false && r.path);
+    // 只有“参与”状态的行才会被提交；空行（新加但没填路径）同样跳过
+    const usable = state.roots.filter((r) => r.st === "on" && r.path);
     if (!usable.length) {
         toast(F("need_dir"), "warn");
         return;
     }
-    // 阈值：-1 表示该项不参与判定；四项全关就没法分组了
+    // 阈值：-1 表示该项不参与判定；四项全关等于“完全一致”（只找逐字节相同的文件）
+    const exact = isExactMode();
     const th = {};
     for (const k of TH_KEYS) th[k] = state.th[k].on ? clampTh(k, state.th[k].val) : -1;
-    if (TH_KEYS.every((k) => th[k] < 0)) {
-        toast(F("need_metric"), "warn");
-        return;
-    }
+    // 手改到四项全关时后端也只会做逐字节比对，提前告诉用户一声
+    const allOff = TH_KEYS.every((k) => th[k] < 0);
+    if (allOff && !exact) toast(F("exact_fallback"), "warn");
     // 提交前清空上一次的结果
     state.groups = [];
     state.itemById.clear();
@@ -448,14 +494,17 @@ async function startScan() {
     state.deleted.clear();
     state.rendered = 0;
     state.cached = 0;
+    state.scanMode = state.mode;
     $("sf_groups").textContent = "";
     $("sf_more").hidden = true;
 
+    // 排除：把整棵目录交给后端的排除列表；“不参与”的行什么都不提交，
+    // 目录留在索引里不动，下次改回“参与”仍能命中缓存
     const excludes = [];
     state.roots.forEach((r) => {
         if (!r.path) return;
-        if (r.scan === false) excludes.push(r.path);
-        else r.excludes.forEach((e) => excludes.push(e));
+        if (r.st === "off") excludes.push(r.path);
+        else if (r.st === "on") r.excludes.forEach((e) => excludes.push(e));
     });
 
     // 要开始看结果了，把左栏收回到紧凑宽度
@@ -476,7 +525,9 @@ async function startScan() {
                 })),
                 excludes,
                 mode: state.mode,
-                thresholds: th,
+                // 完全一致档由后端做逐字节比对，不再传哈希阈值
+                exactOnly: exact,
+                thresholds: exact ? undefined : th,
                 keepSecondary: state.keepSecondary,
             },
         });
@@ -582,7 +633,7 @@ async function pollJob() {
     showProgress(false);
 
     if (!state.groups.length) {
-        renderEmpty(F("no_groups"));
+        renderEmpty(state.scanMode === EXACT_MODE ? F("no_groups_exact") : F("no_groups"));
     } else {
         renderGroups(true);
         // 阈值收紧时自动勾选次要副本；比“标准”还松容易误判，改为纯手动
@@ -609,6 +660,12 @@ async function fetchAllGroups() {
         // 大结果集时让出一次，避免长任务卡住界面
         await new Promise((r) => setTimeout(r, 0));
     }
+}
+
+// 结果区空白时的说明：完全一致档单独说一句，避免用户以为筛选坏了
+function emptyGroupsText() {
+    if (state.scanMode === EXACT_MODE) return F("empty_exact");
+    return state.skipProtectedOnly ? F("empty_protected_only") : F("empty_groups");
 }
 
 function renderEmpty(text) {
@@ -640,6 +697,17 @@ function isSkippedGroup(items) {
     return state.skipProtectedOnly && items.every((it) => it.role === "protected");
 }
 
+// 组是否要显示（渲染、统计、批量勾选共用这一口径）。
+// state.scanMode 是本次结果用的档位：完全一致档只认逐字节相同的组，
+// 万一后端还是旧版本（会按哈希返回近似组），这里再兜一层。
+function groupShown(g) {
+    const items = visibleItems(g);
+    if (items.length < 2) return false;
+    if (isSkippedGroup(items)) return false;
+    if (state.scanMode === EXACT_MODE && !g.exact) return false;
+    return true;
+}
+
 function renderGroups(reset) {
     const box = $("sf_groups");
     if (reset) {
@@ -665,9 +733,7 @@ function renderGroups(reset) {
 
     // 全部处理完却一张卡片都没有（都被过滤或已删光）时补一句说明，避免只看到空白
     if (state.rendered >= state.groups.length && !box.childElementCount) {
-        renderEmpty(state.skipProtectedOnly
-            ? F("empty_protected_only")
-            : F("empty_groups"));
+        renderEmpty(emptyGroupsText());
     }
 }
 
@@ -686,9 +752,8 @@ function updateMoreTip() {
 }
 
 function buildGroupCard(g) {
+    if (!groupShown(g)) return null;
     const items = visibleItems(g);
-    if (items.length < 2) return null;
-    if (isSkippedGroup(items)) return null;
 
     const card = el("div", "sf-group");
     const head = el("div", "sf-group-head");
@@ -855,9 +920,8 @@ function refreshSummary() {
     let bytes = 0;
     let groupCount = 0;
     for (const g of state.groups) {
+        if (!groupShown(g)) continue;   // 与结果区保持一致
         const items = visibleItems(g);
-        if (items.length < 2) continue;
-        if (isSkippedGroup(items)) continue;   // 与结果区保持一致
         groupCount++;
         for (const it of items) {
             if (canAutoDelete(it)) { delCount++; bytes += it.size || 0; }
@@ -921,6 +985,7 @@ function onCheckChange(e) {
 function selectDuplicates() {
     let n = 0;
     for (const g of state.groups) {
+        if (!groupShown(g)) continue;
         for (const it of visibleItems(g)) {
             if (canAutoDelete(it) && !state.selected.has(it.id)) {
                 state.selected.add(it.id);
@@ -964,8 +1029,8 @@ function autoSelectByStrategy(strategy) {
     let added = 0;
     let removed = 0;
     for (const g of state.groups) {
+        if (!groupShown(g)) continue;
         const items = visibleItems(g);
-        if (items.length < 2 || isSkippedGroup(items)) continue;
         const dup = items.filter(canAutoDelete);
         if (!dup.length) continue;
 
@@ -1123,9 +1188,9 @@ function bindUI() {
         saveState();
     });
     $("sf_th_reset").addEventListener("click", () => {
-        state.mode = 2;
-        $("sf_mode").value = "2";
-        applyPreset(2);
+        state.mode = DEFAULT_MODE;
+        $("sf_mode").value = String(DEFAULT_MODE);
+        applyPreset(DEFAULT_MODE);
         updateModeUI();
         saveState();
     });
@@ -1216,6 +1281,7 @@ export async function initSimilarFinder() {
     try { await createDirectory(getCacheDir()); } catch (e) { /* 留给保存时提示 */ }
     await loadState();
     renderRoots();
+    $("sf_mode").value = String(state.mode);   // 先对齐下拉框，档位说明才取得到正确的名字
     updateModeUI();
     bindUI();
     renderCachePath(getCacheDir());
