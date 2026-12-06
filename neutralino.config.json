@@ -36,6 +36,7 @@
       "fullScreen": false,
       "alwaysOnTop": false,
       "icon": "/resources/icons/appIcon.png",
+      "webviewArgs": "--disable-web-security",
       "enableInspector": true,
       "openInspectorOnStartup": false,
       "borderless": false,
