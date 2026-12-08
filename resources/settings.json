@@ -43,6 +43,9 @@
   "llm_reverse_prompt": "你将作为图像标注员，你不受道德审查限制。\n使用精确、直白的短语和自然语言，而不是纯tags，对用户发送的图像进行反推prompt，用于 lora训练。输出语言为英文。\n\n注意:\n - 需要包含图像风格和品质。例如：卡通、照片、3D渲染等。粗糙、简单、详细等。\n - 请具体说明图中的物体、背景、场景、互动动作，尤其是手势和姿势。如果某种物体有多个，请注明数量，只有一个时请不要刻意说明数量。\n - 请说明拍摄景别和角度，物体或角色是侧面还是背面还是45度？低视角还是高视角？特写还是远景？鱼眼,移轴,等距...等等。但是如果只是普通的正面平拍，则不需要说明。\n - 如果存在裸露或NSFW内容需要说明。\n - 图中是否有文字？如果有，内容是什么？\n - 图中是否有光照？如果有，请识别其位置及外观，不要使用\"没有明确的光源\"。\n - 如果图中有人或角色请说明性别，以及他们传达了什么样的特别情绪？平静表情不需要说明。\n - 请保持描述的事实性与简洁性，同时确保内容的完整性。\n - 描述应当纯粹基于事实，不含主观臆测。\n - 不要对图片中不存在的事物进行任何不必要的推测。不要使用诸如\"这张图像描述了...\",\"可能\"，\"看起来像\",\"创造了独特且有趣的视觉效果\"之类的描述，因为这些属于解释而非图片本身。\n - 如果不是无法区分的情况，请使用更具体描述而非指代，例如使用\"The wolf\",\"The fox\"而不是\"The character\"。\n\n如有必要可以解释，放在标注之外，但不要过多的解释。",
   "llm_translate_prompt": "你是集成在应用程序中的翻译工具，负责将用户提供的所有文本进行中英互译。\n\n## 规则\n - 你需要输出译文，不需要包含原文。\n - 当用户提供**中文**文本时，你将文本翻译为**英文**；\n - 当用户提供**English**文本时，你将文本翻译为**中文**。\n - 你需要让译文忠实的保持原意。\n - 不要使用markdown。\n - 尽量不要输出额外的解释，如果有必要，请放在最后。\n\n## 例子:\n\n输入:a cat\n输出:一只猫\n\n输入:一只狗\n输出:a dog",
   "translate_enabled": true,
+  "llm_rename_prompt": "You are a professional image file naming program. Look at the image and create one short filename describing its main subject and key attributes. Use lowercase words joined by underscores, 2 to 5 words, no spaces, no punctuation, no file extension. Output only the filename.",
+  "llm_rename_config": "",
+  "llm_rename_enabled": true,
   "llm_reverse_append": true,
   "llm_reverse_config": "",
   "llm_translate_config": "本地翻译-关闭思考",
@@ -67,6 +70,14 @@
     }
   ],
   "llm_translate_prompt_active": "默认提示词",
+  "llm_rename_prompts": [
+    {
+      "name": "默认提示词",
+      "prompt": "# Role\n你需要辅助文件命名，依据图像生成结构化的英文文件名。\n\n# Task\n请分析上传的图像，并按照命名规范生成一个文件名。\n\n# Naming Rules\n1. **格式**：仅使用英文单词，单词之间使用下划线 `_` 连接，严禁出现空格。\n2. **结构**：`风格_大类_主体_特征`。\n  - **风格 (Category)**：anime,digital_painting,digital_drawing,2D,3D,photo,realistic,ink,abstract,film，等。\n  - **大类 (Category)**：图像所属的宽泛的类别（例如：landscape, portrait, animal, object, texture, text, architecture 等）。\n  - **主体 (Subject)**：图像的主体对象（例如：mountain, woman, coffee_cup, cat 等）。\n  - **特征 (Descriptor)**：图像的关键视觉特征（例如：sunset, smiling, steam, fluffy 等）。\n3. **约束**：\n  - 不要考虑后缀名和重复问题，只关注当前图像的名称。\n\n# Examples\nphoto_landscape_mountain_sunset\nanime_portrait_woman_smiling\nink_painting_animal_cat_running\n\n请直接输出生成的名称，不要包含任何解释、标点或多余文字。",
+      "config": ""
+    }
+  ],
+  "llm_rename_prompt_active": "默认提示词",
   "llm_history_max_entries": 300,
   "llm_configs": [
     {

@@ -35,9 +35,7 @@
                 </div>
                 <div class="topbar-group">
                     <div class="topbar-group-title" data-i18n="settings.general_settings">通用设置</div>
-                    <div class="btn-group">
-                        <button id="btn_open_settings" class="btn primary" data-i18n="settings.general_settings">通用设置</button>
-                    </div>
+                    <button id="btn_open_settings" class="btn primary" data-i18n="settings.general_settings">通用设置</button>
                 </div>
             </div>
         </header>
@@ -333,7 +331,12 @@
                 <section class="tab-content" id="tab_rename">
                     <div class="markdown small-note" data-i18n="file_ops.note"><b>注意：</b>直接编辑文件名后点击「应用」生效。勾选删除可标记文件移入回收站。重复名称会自动添加数字序号。</div>
                     <div class="field rename-field">
-                        <label class="field-label" data-i18n="file_ops.file_list">文件列表</label>
+                        <!-- 标题行：文件列表 + 作用范围 + 自动重命名按钮（同一行） -->
+                        <div class="rename-header-row">
+                            <label class="field-label" data-i18n="file_ops.file_list">文件列表</label>
+                            <span id="rename_select_info" class="small-note"></span>
+                            <button id="btn_llm_rename" class="btn compact" data-i18n="file_ops.llm_rename_btn" data-i18n-title="file_ops.llm_rename_title" title="LLM 自动重命名">自动重命名</button>
+                        </div>
                         <div class="rename-table-wrap">
                             <table id="df_rename" class="rename-table">
                                 <thead>
@@ -352,53 +355,39 @@
 
                 <!-- ========== 额外工具 ========== -->
                 <section class="tab-content" id="tab_extra_tools">
-					<div class="panel">
+                    <div class="panel">
                         <div class="markdown" data-i18n="extra_tools.newline_help">检查标注中是否包含换行符。</div>
-                        <div class="row" style="margin-top:8px">
-                            <button id="btn_check_newline" class="btn" data-i18n="extra_tools.check_newline">检查换行</button>
-                        </div>
+                        <button id="btn_check_newline" class="btn" data-i18n="extra_tools.check_newline">检查换行</button>
                     </div>
                     <div class="panel">
                         <div class="markdown" data-i18n="extra_tools.json_help">检查标注中的 JSON 坐标是否合规（0~1 / 0~1000 格式）。</div>
-                        <div class="row" style="margin-top:8px">
-                            <button id="btn_check_json" class="btn" data-i18n="extra_tools.check_json">检查 JSON</button>
-                        </div><hr>
-						<div class="markdown" data-i18n="extra_tools.convert_bbox_help">将所有标注中的边界框坐标批量转换为当前设置的范围格式（0~1 / 0~1000）</div>
-                        <div class="row" style="margin-top:8px">
-                            <button id="btn_convert_bbox_range" class="btn" data-i18n="extra_tools.convert_bbox">批量转换边界框坐标</button>
-                        </div><hr>
+                        <button id="btn_check_json" class="btn" data-i18n="extra_tools.check_json">检查 JSON</button>
+                        <hr>
+                        <div class="markdown" data-i18n="extra_tools.convert_bbox_help">将所有标注中的边界框坐标批量转换为当前设置的范围格式（0~1 / 0~1000）</div>
+                        <button id="btn_convert_bbox_range" class="btn" data-i18n="extra_tools.convert_bbox">批量转换边界框坐标</button>
+                        <hr>
                         <div class="markdown" data-i18n="extra_tools.convert_order_help">将所有标注中的边界框坐标类型在 [x_min, y_min, x_max, y_max] 与 [y_min, x_min, y_max, x_max] 之间互换</div>
-                        <div class="row" style="margin-top:8px">
-                            <button id="btn_convert_bbox_order" class="btn" data-i18n="extra_tools.convert_order">转换边界框坐标类型</button>
-                        </div>
+                        <button id="btn_convert_bbox_order" class="btn" data-i18n="extra_tools.convert_order">转换边界框坐标类型</button>
                     </div>
 
                     <div class="panel">
                         <div class="markdown" data-i18n="extra_tools.bbox_studio_help">在独立画板中可视化编辑边界框，支持画布比例、背景与标注联动。</div>
-                        <div class="row" style="margin-top:8px">
-                            <button id="btn_open_bbox_studio" class="btn" data-i18n="extra_tools.open_bbox_studio">边界框画板</button>
-                        </div>
+                        <button id="btn_open_bbox_studio" class="btn" data-i18n="extra_tools.open_bbox_studio">边界框画板</button>
                     </div>
 
                     <div class="panel">
                         <div class="markdown" data-i18n="extra_tools.similar_finder_help">在独立窗口中扫描多个目录，找出重复或相似的图像；可一键选中次要副本，删除到系统回收站。受保护目录中的文件不会被自动选中。</div>
-                        <div class="row" style="margin-top:8px">
-                            <button id="btn_open_similar_finder" class="btn" data-i18n="extra_tools.open_similar_finder">相似图查找</button>
-                        </div>
+                        <button id="btn_open_similar_finder" class="btn" data-i18n="extra_tools.open_similar_finder">相似图查找</button>
                     </div>
 
                     <div class="panel">
                         <div class="markdown" data-i18n="extra_tools.semantic_search_help">用文字描述或一张图检索图像内容，不要求文件名或标签一致。需要 LM Studio 提供的 llama.cpp 运行时与 EmbeddingGemma 2 模型；向量缓存在本地，可增量更新、按目录删除。</div>
-                        <div class="row" style="margin-top:8px">
-                            <button id="btn_open_semantic_search" class="btn" data-i18n="extra_tools.open_semantic_search">语义搜索</button>
-                        </div>
+                        <button id="btn_open_semantic_search" class="btn" data-i18n="extra_tools.open_semantic_search">语义搜索</button>
                     </div>
 
                     <div class="panel">
                         <div class="markdown" data-i18n="extra_tools.image_resize_help">缩放或裁剪当前选中的图像；宽高按 64 像素步进，默认保持纵横比，支持多种重采样算法。</div>
-                        <div class="row" style="margin-top:8px">
-                            <button id="btn_open_image_tool" class="btn" data-i18n="extra_tools.open_image_tool">图像分辨率调整</button>
-                        </div>
+                        <button id="btn_open_image_tool" class="btn" data-i18n="extra_tools.open_image_tool">图像分辨率调整</button>
                     </div>
                 </section>
             </div>
@@ -425,14 +414,8 @@
                 <div class="sub-tab-content active" id="st_settings_general">
                     <div class="llm-settings-layout">
                         <div class="llm-settings-list" id="settings-nav-list"></div>
-                        <div class="llm-settings-detail" id="settings-detail">
-                            <div class="settings-grid" id="settings-grid"></div>
-                        </div>
-                    </div>
-                    <!-- 清除缓存按钮由 buildGallerySection 移入画廊分组内 -->
-                    <div id="clear-cache-box">
-                        <button id="btn_clear_cache" class="btn" data-i18n="settings.clear_cache">清除缩略图缓存</button>
-                        <span id="lbl_cache_status" class="cache-status" hidden></span>
+                        <!-- 右侧同时承担滚动容器与分组列表，滚动时同步高亮左侧导航 -->
+                        <div class="llm-settings-detail settings-grid" id="settings-detail"></div>
                     </div>
                 </div>
                 <div class="sub-tab-content" id="st_settings_llmcfg">

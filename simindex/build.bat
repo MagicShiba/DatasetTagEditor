@@ -39,9 +39,11 @@ set "LIB=%VCDIR%\lib\x64;%SDKLIB%\ucrt\x64;%SDKLIB%\um\x64"
 
 if not exist obj mkdir obj
 
-cl /nologo /std:c++20 /O2 /EHsc /W3 /utf-8 /MT /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS ^
+rem /arch:AVX2：语义分组的全对点积靠 AVX2+FMA 才快得起来（纯 SSE2 慢 2-4 倍）。
+rem 2013 年后的 x64 桌面 CPU 都支持，main.cpp 启动时会探测并在不支持时明确报错。
+cl /nologo /std:c++20 /O2 /arch:AVX2 /EHsc /W3 /utf-8 /MT /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS ^
    src\util.cpp src\json.cpp src\store.cpp src\imagehash.cpp src\cluster.cpp ^
-   src\pipeline.cpp src\server.cpp src\main.cpp ^
+   src\semgroup.cpp src\pipeline.cpp src\server.cpp src\main.cpp ^
    /Fe:%OUT% /Fo:obj\ /link ws2_32.lib ole32.lib windowscodecs.lib
 if errorlevel 1 (
     echo [ERROR] compile failed

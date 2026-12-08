@@ -9,6 +9,7 @@ import { settings } from "./modules/config.js";
 import { applyThemeFromSettings } from "./modules/theme.js";
 import { applyI18n } from "./modules/i18n.js";
 import { shutdownBackend } from "./modules/simBackend.js";
+import { shutdownServer } from "./modules/semBackend.js";
 import { bootChildWindow, unregisterChildWindow } from "./modules/childWindows.js";
 import { setupWindowChrome } from "./modules/windowChrome.js";
 
@@ -18,6 +19,8 @@ async function closeFinder() {
     if (exiting) return;
     exiting = true;
     await shutdownBackend();
+    // 语义模式会拉起 llama-server（占用显存）；自己拉起的收掉，接管别人的保留
+    try { await shutdownServer(); } catch (e) { console.warn("semantic backend shutdown failed", e); }
     await unregisterChildWindow();
     try { await Neutralino.app.exit(); } catch (e) { window.close(); }
 }

@@ -247,6 +247,45 @@ export async function reverseCaption(imagePath, promptName) {
     });
 }
 
+// 由 LLM 生成的文本整理为合法文件名（不含扩展名）：
+// 移除换行、空白符号与文件名非法字符，避免写入磁盘时出错
+function sanitizeFileName(text) {
+    return String(text ?? "")
+        .replace(/[\r\n]+/g, "")            // 移除换行
+        .replace(/\s+/g, "")                // 移除空白符号（空格、制表符、全角空格等）
+        .replace(/[\\/:*?"<>|`]/g, "")      // 移除 Windows 文件名非法字符与反引号
+        .replace(/^[.\s]+/, "")             // 去掉开头可能出现的点
+        .replace(/[.\s]+$/, "");            // 去掉结尾的点与残留空白
+}
+
+// LLM 辅助重命名：将图片发送给 LLM，返回可用的文件名（不含扩展名）
+// 使用设置中当前启用的重命名提示词
+export async function renameByImage(imagePath) {
+    const preset = getActivePrompt("rename");
+    const config = resolveLlmConfig(preset.config);
+    if (!config) throw new Error(t("llm.err_no_config"));
+    if (!config.api_url) throw new Error(t("llm.err_no_api_url"));
+
+    const maxRes = config.max_image_resolution || 0;
+    const imageDataUrl = await prepareImage(imagePath, maxRes);
+    if (!imageDataUrl) throw new Error(t("llm.err_image_load"));
+
+    const prompt = preset.prompt || "";
+    const payload = {
+        model: config.model,
+        messages: [
+            { role: "system", content: prompt },
+            { role: "user", content: [{ type: "image_url", image_url: { url: imageDataUrl } }] },
+        ],
+        ...parseExtraParams(config.extra_params),
+    };
+    const raw = await streamChat(config, payload, null, null, null, {
+        type: "rename",
+        imagePath,
+    });
+    return sanitizeFileName(raw);
+}
+
 // 翻译文本：将选中文本发送给 LLM，返回译文（流式）
 // 使用设置中的翻译提示词（支持多份，取当前启用的那一份），与「LLM 功能」区分开
 export async function translateText(text, onChunk) {

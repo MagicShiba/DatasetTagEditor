@@ -5,6 +5,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <immintrin.h>
 #include <vector>
 #include <cwctype>
 #include <chrono>
@@ -144,4 +145,23 @@ std::wstring exeDir() {
 uint64_t nowMs() {
     using namespace std::chrono;
     return (uint64_t)duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+// AVX2 / FMA / F16C 是否可用。语义分组的点积全压在这几条指令上。
+// 三处都要查：CPUID 的功能位、操作系统有没有真的打开 XSAVE 的 YMM 状态
+// （CPU 支持但 OS 没开时，执行 AVX 指令会直接触发 #UD 崩溃），以及 AVX2 位本身。
+bool cpuHasAvx2() {
+    int info[4];
+    __cpuid(info, 0);
+    if (info[0] < 7) return false;          // 太老的 CPU 连 leaf 7 都没有
+
+    __cpuid(info, 1);
+    const bool fma = (info[2] & (1 << 12)) != 0;
+    const bool f16c = (info[2] & (1 << 29)) != 0;
+    const bool osxsave = (info[2] & (1 << 27)) != 0;
+    if (!fma || !f16c || !osxsave) return false;
+    if ((_xgetbv(0) & 0x6) != 0x6) return false;   // XMM 与 YMM 状态都要保存
+
+    __cpuidex(info, 7, 0);
+    return (info[1] & (1 << 5)) != 0;
 }

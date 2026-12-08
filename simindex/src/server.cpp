@@ -1,10 +1,11 @@
-// server.cpp - 本地 HTTP 服务：/ping /job /result /cache/* /delete/*
+// server.cpp - 本地 HTTP 服务：/ping /job /result /cache/* /delete/* /semgroup*
 //
 // 只服务本机的相似图窗口（127.0.0.1 + X-Token）。索引缓存和文件回收都由
 // 主程序（Neutralino 侧）完成，后端进程自身不写磁盘，因此不需要任何写入权限。
 
 #include "server.h"
 #include "pipeline.h"
+#include "semgroup.h"
 #include "json.h"
 #include "util.h"
 
@@ -118,11 +119,41 @@ private:
     Job& job_;
 };
 
+// ---------------------------------------------------------------- 语义分组状态
+
+// 语义分组与扫描任务是两条独立的路：前者同步算、几秒内返回，后者是长任务。
+// 分开管就不必让"相似图查找"的两种模式互相等锁。
+struct SemState {
+    std::mutex busy;                 // try_lock 成功才允许开始新的一次
+    std::mutex m;                    // 保护下面几个字段
+    bool running = false;
+    std::string phase = "idle";
+    size_t done = 0, total = 0;
+    uint64_t tStart = 0;
+    SemCancel cancel;
+};
+
+class SemSink : public ProgressSink {
+public:
+    explicit SemSink(SemState& s) : st_(s) {}
+    void onProgress(const char* phase, size_t done, size_t total) override {
+        std::lock_guard<std::mutex> lk(st_.m);
+        st_.phase = phase ? phase : "";
+        st_.done = done;
+        st_.total = total;
+    }
+    bool cancelled() override { return st_.cancel.flag.load(); }
+
+private:
+    SemState& st_;
+};
+
 // ---------------------------------------------------------------- 全局状态
 
 struct Ctx {
     ServerConfig cfg;
     Job job;
+    SemState sem;
     IndexMap memoryIndex;              // 前端送进来的哈希索引，只留内存
     std::atomic<bool> hasIndex{false};
     std::map<int, ImageRec> prepared;  // 最近一次 prepare 发放的删除授权，重新扫描即失效
@@ -244,8 +275,11 @@ bool readRequest(SOCKET s, HttpReq& req) {
     {
         std::string cl = req.header("Content-Length");
         if (!cl.empty()) contentLen = (size_t)strtoull(cl.c_str(), nullptr, 10);
-        // 只有索引导入是大包，其余请求体都很小
-        const size_t bodyLimit = req.path == "/cache/import" ? 64u * 1024 * 1024 : 1024 * 1024;
+        // 索引导入与语义分组的请求体是唯一的大包：
+        // 后者每张图一个 {hash,row}，3 万张约 1.5MB
+        const size_t bodyLimit = (req.path == "/cache/import") ? 64u * 1024 * 1024
+                                : (req.path == "/semgroup")   ? 16u * 1024 * 1024
+                                                              : 1024 * 1024;
         if (contentLen > bodyLimit) return false;
     }
 
@@ -538,6 +572,126 @@ void handleResult(SOCKET s, const HttpReq& req) {
     sendResponse(s, 200, "OK", b);
 }
 
+// ---------------------------------------------------------------- 语义分组
+
+// 同步执行：向量在后端读、点积和分组都在后端算，前端只等一个结果。
+// 6000 张约 0.2 秒、3 万张几秒，用进度轮询比异步 job 状态机省一整套状态字段；
+// 真正跑得久时前端每 250ms 拉一次 /semgroup/progress，进度条照样能动。
+void handleSemGroup(SOCKET s, const HttpReq& req) {
+    JVal v;
+    std::string perr;
+    if (!jsonParse(req.body, v, perr) || !v.isObj()) {
+        sendErr(s, 400, "Bad Request", "请求体不是合法 JSON: " + perr);
+        return;
+    }
+    const std::string dirU8 = v.str("cacheDir");
+    if (dirU8.empty()) { sendErr(s, 400, "Bad Request", "缺少 cacheDir"); return; }
+
+    const JVal* picks = v.get("picks");
+    if (!picks || !picks->isArr() || picks->arr.empty()) {
+        sendErr(s, 400, "Bad Request", "缺少 picks");
+        return;
+    }
+
+    std::vector<SemPickIn> ins;
+    ins.reserve(picks->arr.size());
+    for (const auto& e : picks->arr) {
+        if (!e.isObj()) continue;
+        SemPickIn p;
+        p.hash = e.str("hash");
+        const JVal* rows = e.get("rows");
+        if (rows && rows->isArr()) {
+            p.rows.reserve(rows->arr.size());
+            for (const auto& r : rows->arr) {
+                if (r.isNum() && std::floor(r.num) == r.num) p.rows.push_back((int)r.num);
+            }
+        }
+        if (!p.hash.empty() && !p.rows.empty()) ins.push_back(std::move(p));
+    }
+    if (ins.empty()) { sendErr(s, 400, "Bad Request", "picks 里没有可用的行"); return; }
+
+    float th = (float)v.number("threshold", 0.92);
+    if (!(th > 0.0f && th <= 1.0f)) th = 0.92f;
+    const int dim = (int)v.number("dim", 768);
+
+    std::unique_lock<std::mutex> busy(g.sem.busy, std::try_to_lock);
+    if (!busy.owns_lock()) {
+        sendErr(s, 409, "Conflict", "已有一次语义分组在进行");
+        return;
+    }
+
+    g.sem.cancel.flag.store(false);
+    {
+        std::lock_guard<std::mutex> lk(g.sem.m);
+        g.sem.running = true;
+        g.sem.phase = "load";
+        g.sem.done = g.sem.total = 0;
+        g.sem.tStart = nowTick();
+    }
+
+    SemGroupStats st;
+    std::vector<SemGroupOut> groups;
+    SemSink sink(g.sem);
+    const std::string err = runSemGroup(fromUtf8(dirU8), ins, th, dim, g.sem.cancel, st, groups, &sink);
+
+    {
+        std::lock_guard<std::mutex> lk(g.sem.m);
+        g.sem.running = false;
+        g.sem.phase = "idle";
+    }
+    if (!err.empty()) { sendErr(s, 400, "Bad Request", err); return; }
+
+    char num[160];
+    std::string b;
+    b.reserve(320 + groups.size() * 96);
+    b += "{\"ok\":true,\"count\":" + std::to_string(st.loaded) +
+         ",\"picked\":" + std::to_string(st.picked) +
+         ",\"dim\":" + std::to_string(st.dim) +
+         ",\"edges\":" + std::to_string(st.edges) +
+         ",\"truncated\":" + (st.truncated ? "true" : "false") +
+         ",\"cancelled\":" + (st.cancelled ? "true" : "false");
+    snprintf(num, sizeof(num), ",\"loadMs\":%.0f,\"matchMs\":%.0f,\"groupMs\":%.0f",
+             st.msLoad, st.msMatch, st.msGroup);
+    b += num;
+    b += ",\"groups\":[";
+    for (size_t i = 0; i < groups.size(); i++) {
+        const SemGroupOut& gr = groups[i];
+        if (i) b += ',';
+        snprintf(num, sizeof(num), "{\"avg\":%.4f,\"min\":%.4f,\"max\":%.4f,\"members\":[",
+                 gr.avg, gr.mn, gr.mx);
+        b += num;
+        for (size_t k = 0; k < gr.members.size(); k++) {
+            if (k) b += ',';
+            b += std::to_string(gr.members[k]);
+        }
+        b += "]}";
+    }
+    b += "]}";
+    sendResponse(s, 200, "OK", b);
+}
+
+void handleSemProgress(SOCKET s) {
+    std::lock_guard<std::mutex> lk(g.sem.m);
+    const uint64_t el = g.sem.tStart ? nowTick() - g.sem.tStart : 0;
+    const std::string b = "{\"ok\":true,\"running\":" + std::string(g.sem.running ? "true" : "false") +
+                          ",\"phase\":\"" + jsonEscape(g.sem.phase) + "\"" +
+                          ",\"done\":" + std::to_string(g.sem.done) +
+                          ",\"total\":" + std::to_string(g.sem.total) +
+                          ",\"elapsedMs\":" + std::to_string(el) + "}";
+    sendResponse(s, 200, "OK", b);
+}
+
+void handleSemCancel(SOCKET s) {
+    bool running;
+    {
+        std::lock_guard<std::mutex> lk(g.sem.m);
+        running = g.sem.running;
+    }
+    g.sem.cancel.flag.store(true);
+    sendResponse(s, 200, "OK",
+                 std::string("{\"ok\":true,\"cancelling\":") + (running ? "true" : "false") + "}");
+}
+
 // ---------------------------------------------------------------- 删除
 
 // 删除前逐条复核：ID 有效、未被删、未受保护、落在扫描根内且不在排除目录。
@@ -820,6 +974,12 @@ void handleConn(SOCKET sock) {
         handleCancel(sock);
     } else if (req.path == "/result" && req.method == "GET") {
         handleResult(sock, req);
+    } else if (req.path == "/semgroup" && req.method == "POST") {
+        handleSemGroup(sock, req);
+    } else if (req.path == "/semgroup/progress" && req.method == "GET") {
+        handleSemProgress(sock);
+    } else if (req.path == "/semgroup/cancel" && req.method == "POST") {
+        handleSemCancel(sock);
     } else if (req.path == "/shutdown" && req.method == "POST") {
         sendResponse(sock, 200, "OK", "{\"ok\":true}");
         requestStop();
@@ -875,6 +1035,7 @@ int runServer(const ServerConfig& cfg) {
         printf("  令牌: %s\n", g.cfg.token.c_str());
         printf("  接口: GET /ping | POST /job | GET /job | POST /job/cancel | GET /result\n");
         printf("        POST /delete/prepare | POST /delete/commit | GET/POST /cache/export|import\n");
+        printf("        POST /semgroup | GET /semgroup/progress | POST /semgroup/cancel\n");
         fflush(stdout);
     }
 

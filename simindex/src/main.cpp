@@ -227,6 +227,15 @@ int runServe(int argc, wchar_t** argv) {
 int wmain(int argc, wchar_t** argv) {
     SetConsoleOutputCP(CP_UTF8);
 
+    // 整个程序按 /arch:AVX2 编译（语义分组的点积要用 AVX2 + FMA + F16C）。
+    // 在跑任何业务代码之前先确认，否则老 CPU 上会以"非法指令"直接崩掉，
+    // 前端只能看到一个没有原因的进程退出。
+    if (!cpuHasAvx2()) {
+        fprintf(stderr, "[错误] 本程序需要支持 AVX2 / FMA 的 CPU"
+                        "（Intel Haswell 或 AMD Excavator 及更新型号）\n");
+        return 2;
+    }
+
     if (argc < 2) {
         usage();
         return 1;

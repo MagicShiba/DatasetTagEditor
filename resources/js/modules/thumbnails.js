@@ -32,11 +32,6 @@ function getCacheKey(imgPath, maxRes, mtime) {
     return md5(`${imgPath}_${maxRes}_${mtime}`);
 }
 
-// 导出计算缓存 key（供 app.js 使用）
-export function md5Key(imgPath, maxRes, mtime) {
-    return getCacheKey(imgPath, maxRes, mtime);
-}
-
 // 合并路径中的重复分隔符（listFiles 在目录带结尾斜杠时会生成 "E:/data//a.jpg"）
 function collapseSlashes(p) {
     return normalizePath(p).replace(/\/{2,}/g, "/");
@@ -166,6 +161,28 @@ export async function generateThumbnail(imgPath, maxRes, mtime) {
     } finally {
         genQueue.delete(key);
     }
+}
+
+// 解析一张图片的显示地址：有缩略图缓存时直接用缓存，
+// 否则返回原图地址，并在后台生成缩略图，生成完成后通过 onGenerated 回调新地址。
+// 返回空串表示数据集未挂载，调用方需自行回退（如直接读取本地文件）。
+export async function resolveThumbUrl(imgPath, maxRes, onGenerated) {
+    const original = getOriginalImageUrl(imgPath);
+    if (!maxRes || maxRes <= 0) return original;
+    let mtime = 0;
+    try {
+        const st = await api.getStats(imgPath);
+        if (st && st.modifiedAt) mtime = st.modifiedAt;
+    } catch (e) { /* 取不到修改时间时按 0 处理 */ }
+    const key = getCacheKey(imgPath, maxRes, mtime);
+    if (await thumbCacheExists(key)) return getThumbCacheUrl(key) || original;
+    generateThumbnail(imgPath, maxRes, mtime)
+        .then(k => {
+            const url = k && getThumbCacheUrl(k);
+            if (url && onGenerated) onGenerated(url);
+        })
+        .catch(() => {});
+    return original;
 }
 
 // 为一批图片生成缩略图（用于后台预生成），带并发控制
