@@ -1,12 +1,19 @@
 // similarFinder.js - 相似图查找窗口的主逻辑
 //
 // 职责：目录清单（含保护/排除）→ 提交扫描任务 → 拉进度 → 分页拉分组 → 渲染网格 →
-//       勾选 → 删除到回收站。算法与判定全部在后端（simindex.exe），前端只做交互。
+//       勾选 → 删除到回收站。
+//
+// 两种查找方式：
+//   hash（默认）—— 哈希判定全在后端 simindex.exe，前端只做交互；
+//   sem  —— 语义判定（Embedding）。编码/取缓存在前端（semSimilar），
+//           全对相似度与分组交给后端 simindex 的 /semgroup，前端仍只做交互。
 
 import { ensureBackend, api, getBackendLogs, clearScanCache, getCacheDir, persistIndex, trashSelectedFiles } from "./simBackend.js";
+import { findSemanticGroups, trashSemanticFiles, SEM_TH_MIN, SEM_TH_MAX, SEM_TH_DEFAULT } from "./semSimilar.js";
+import { cacheDir } from "./semCache.js";
 import { readBinaryFile, showFolderDialog, showMessageBox, revealInExplorer, openWithDefaultApp, createDirectory } from "./api.js";
 import { createFolderDrag } from "./folderDrag.js";
-import { formatBytes as fmtBytes, getBasename as baseName } from "./utils.js";
+import { formatBytes as fmtBytes, getBasename as baseName, dirKey, isUnderKey } from "./utils.js";
 import { t as tr } from "./i18n.js";
 
 /** 本窗口的界面文案：键都在语言包的 [similar] 分区下 */
@@ -53,6 +60,8 @@ const PRESET_VALUES = {
 
 const state = {
     roots: [],              // [{ path, st, protected, excludes: [] }]
+    engine: "hash",         // 查找方式：hash=哈希结构 / sem=语义向量
+    semTh: SEM_TH_DEFAULT,  // 语义模式的余弦阈值（0.92 = 认为几乎同一张图）
     mode: DEFAULT_MODE,     // 最近一次选用的预设档位（手改数值后仅作说明用）
     keepSecondary: false,
     skipProtectedOnly: false,   // 忽略整组都是受保护图像的组（无可删副本）
@@ -63,14 +72,18 @@ const state = {
     selected: new Set(),    // 选中的文件 id
     deleted: new Set(),     // 本次会话已删除的 id
     itemById: new Map(),
-    th: {                   // 四项阈值，可单独启用
+    th: {                   // 四项阈值，可单独启用（仅哈希模式）
         phash: { on: true, val: 8 },
         dhash: { on: true, val: 10 },
         whash: { on: true, val: 12 },
         color: { on: true, val: 22 },
     },
     scanMode: null,         // 本次结果用的档位（完全一致档只显示逐字节相同的组）
+    resultEngine: "hash",   // 本次结果由哪种方式产生（决定分组口径与删除通道）
+    semCancel: false,       // 语义扫描的取消标记（编码批次之间检查）
+    semId: 0,               // 语义结果的 id 序列（后端 id 只对哈希结果有效）
     cached: 0,              // 上次扫描命中的缓存张数（只用于摘要显示）
+    encoded: 0,             // 语义模式下本次新编的向量张数
     view: "grid",           // 结果显示方式：grid 缩略图 / list 列表
 };
 
@@ -151,6 +164,8 @@ function applySavedState(o) {
         const m = o.v === MODE_VERSION ? o.mode : o.mode + 1;
         state.mode = Math.max(0, Math.min(5, m));
     }
+    if (o.engine === "sem" || o.engine === "hash") state.engine = o.engine;
+    if (Number.isFinite(o.semTh)) state.semTh = clampSemTh(o.semTh);
     state.keepSecondary = !!o.keepSecondary;
     state.skipProtectedOnly = !!o.skipProtectedOnly;
     if (o.view === "list" || o.view === "grid") state.view = o.view;
@@ -178,6 +193,7 @@ function saveState() {
         v: MODE_VERSION,
         roots: state.roots, mode: state.mode, keepSecondary: state.keepSecondary,
         skipProtectedOnly: state.skipProtectedOnly,
+        engine: state.engine, semTh: state.semTh,
         view: state.view, th: state.th,
     });
     saveQueue = saveQueue.then(async () => {
@@ -449,11 +465,50 @@ function updateModeUI() {
     }
 }
 
+// ---------------------------------------------------------------- 查找方式
+
+const clampSemTh = (v) => {
+    const n = Math.round(Number(v) * 100) / 100;
+    if (!Number.isFinite(n)) return SEM_TH_DEFAULT;
+    return Math.min(SEM_TH_MAX, Math.max(SEM_TH_MIN, n));
+};
+
+// 语义阈值控件：滑块与数字框同步，两位小数
+function syncSemUI() {
+    const v = state.semTh;
+    $("sf_sem_th").value = String(v);
+    $("sf_sem_th_num").value = v.toFixed(2);
+    $("sf_sem_desc").textContent = F("sem_th_desc").replace("{v}", v.toFixed(2));
+}
+
+// 切换查找方式：哈希设置与语义设置分别整块显示，不互相干扰
+function updateEngineUI() {
+    const sem = state.engine === "sem";
+    $("sf_hash_block").hidden = sem;
+    $("sf_sem_block").hidden = !sem;
+    // 禁用态统一由 setScanning 管，这里只切换高亮
+    document.querySelectorAll("#sf_engine button").forEach((b) => {
+        b.classList.toggle("active", b.dataset.engine === state.engine);
+    });
+
+    if (sem) syncSemUI();
+    else updateModeUI();
+
+    // 缓存目录跟着切换：哈希索引在 cache/simindex，语义向量在 cache/semantic
+    renderCachePath(sem ? cacheDir() : getCacheDir());
+    const clr = $("sf_clear_cache");
+    // 语义缓存与「语义搜索」共用，清掉会连带影响那边的检索，所以这里只读不删
+    clr.disabled = state.scanning || sem;
+    clr.title = sem ? F("clear_cache_sem_title") : F("clear_cache_title");
+}
+
 function setScanning(on) {
     state.scanning = on;
     // 扫描任务使用提交时的目录规则，期间锁定配置，防止显示状态与结果保护状态不一致。
+    // 查找方式也锁：两种方式的结果口径完全不同，扫描中切换会让显示与数据错位
     const lockSel = ".sf-directory input, .sf-directory button, .sf-th-list input,"
-        + " #sf_mode, #sf_th_reset, #sf_keep_secondary";
+        + " #sf_sem_block input, #sf_mode, #sf_th_reset, #sf_sem_reset,"
+        + " #sf_keep_secondary, #sf_engine button";
     document.querySelectorAll(lockSel).forEach((control) => { control.disabled = on; });
 
     const btn = $("sf_scan");
@@ -462,8 +517,8 @@ function setScanning(on) {
     btn.classList.toggle("primary", !on);
     $("sf_clear_cache").disabled = on;   // 扫描中不允许清缓存（后端也会拒绝）
 
-    // 解锁后要按档位重新算一遍禁用态：完全一致档的四项条件本来就该是灰的
-    if (!on) updateModeUI();
+    // 解锁后要按当前方式重新算一遍禁用态：完全一致档的四项条件本来就该是灰的
+    if (!on) updateEngineUI();
 
     refreshSummary();              // 扫描中禁用“全选/自动选择/删除”，顺手刷新按钮状态
 }
@@ -471,6 +526,12 @@ function setScanning(on) {
 async function startScan() {
     if (state.deleting) { toast(F("busy_deleting"), "warn"); return; }
     if (state.scanning) {
+        // 语义模式的取消是前端自己管的：置个标记，编码批次之间会检查
+        if (state.engine === "sem") {
+            state.semCancel = true;
+            toast(F("cancelling"), "warn");
+            return;
+        }
         try { await api("/job/cancel", { method: "POST" }); toast(F("cancelling"), "warn"); } catch (e) { toast(e.message, "error"); }
         return;
     }
@@ -478,6 +539,10 @@ async function startScan() {
     const usable = state.roots.filter((r) => r.st === "on" && r.path);
     if (!usable.length) {
         toast(F("need_dir"), "warn");
+        return;
+    }
+    if (state.engine === "sem") {
+        await startSemanticScan(usable);
         return;
     }
     // 阈值：-1 表示该项不参与判定；四项全关等于“完全一致”（只找逐字节相同的文件）
@@ -488,15 +553,9 @@ async function startScan() {
     const allOff = TH_KEYS.every((k) => th[k] < 0);
     if (allOff && !exact) toast(F("exact_fallback"), "warn");
     // 提交前清空上一次的结果
-    state.groups = [];
-    state.itemById.clear();
-    state.selected.clear();
-    state.deleted.clear();
-    state.rendered = 0;
-    state.cached = 0;
+    clearResults();
     state.scanMode = state.mode;
-    $("sf_groups").textContent = "";
-    $("sf_more").hidden = true;
+    state.resultEngine = "hash";
 
     // 排除：把整棵目录交给后端的排除列表；“不参与”的行什么都不提交，
     // 目录留在索引里不动，下次改回“参与”仍能命中缓存
@@ -507,22 +566,17 @@ async function startScan() {
         else if (r.st === "on") r.excludes.forEach((e) => excludes.push(e));
     });
 
-    // 要开始看结果了，把左栏收回到紧凑宽度
-    setDirEditing(false);
-    setScanning(true);
+    beginScan();
     lastSample = { t: 0, done: 0 };
     pollFails = 0;
-    showProgress(true, 0, F("submitting"));
 
     try {
+        // 哈希后端可能因为上次只用语义模式而没启动，提交任务前补一次
+        await ensureBackend();
         await api("/job", {
             method: "POST",
             body: {
-                roots: usable.map((r) => ({
-                    path: r.path, protected: !!r.protected, main: !!r.main,
-                    scanLevel: r.scanLevel !== false, uniqueOnly: !!r.uniqueOnly,
-                    scanChildren: r.scanChildren !== false,
-                })),
+                roots: rootPayload(usable),
                 excludes,
                 mode: state.mode,
                 // 完全一致档由后端做逐字节比对，不再传哈希阈值
@@ -533,10 +587,157 @@ async function startScan() {
         });
         pollJob();
     } catch (e) {
-        setScanning(false);
-        showProgress(false);
+        endScan();
         toast(e.message, "error");
     }
+}
+
+// 清空上一次结果（两种方式共用）。语义结果的 id 是前端自己发的，一并归零
+function clearResults() {
+    state.groups = [];
+    state.itemById.clear();
+    state.selected.clear();
+    state.deleted.clear();
+    state.rendered = 0;
+    state.cached = 0;
+    state.encoded = 0;
+    state.semId = 0;
+    $("sf_groups").textContent = "";
+    $("sf_more").hidden = true;
+}
+
+/**
+ * 提交给算法的根目录信息。语义模式要额外带每一行自己的排除列表，
+ * 哈希模式交给后端的 excludes 汇总（多出的字段后端会忽略）。
+ */
+function rootPayload(roots, withExcludes = false) {
+    return roots.map((r) => {
+        const o = {
+            path: r.path, protected: !!r.protected, main: !!r.main,
+            scanLevel: r.scanLevel !== false, scanChildren: r.scanChildren !== false,
+            uniqueOnly: !!r.uniqueOnly,
+        };
+        if (withExcludes) o.excludes = r.excludes || [];
+        return o;
+    });
+}
+
+// ---------------------------------------------------------------- 语义扫描
+
+/**
+ * 语义模式：前端编码/取缓存 → 按余弦阈值分组 → 转成与哈希结果同构的结构。
+ * 缓存复用规则见 semSimilar 顶部注释：已编过的目录直接读，缺的只补进最近的已有缓存。
+ */
+async function startSemanticScan(usable) {
+    // 「排除」状态的行整棵提交为排除；「不参与」的行什么都不提交
+    const excludes = state.roots.filter((r) => r.path && r.st === "off").map((r) => r.path);
+
+    clearResults();
+    state.resultEngine = "sem";
+    state.semCancel = false;
+    beginScan();
+
+    try {
+        const res = await findSemanticGroups(
+            rootPayload(usable, true),
+            {
+                threshold: state.semTh,
+                excludes,
+                cancelled: () => state.semCancel,
+                onProgress: (p) => showProgress(true, p.pct, p.text, p.cur),
+            },
+        );
+
+        if (res.cancelled) {
+            endScan();
+            toast(F("cancelled_toast"), "warn");
+            renderEmpty(F("cancelled_empty"));
+            return;
+        }
+
+        state.cached = res.stats.cached || 0;
+        state.encoded = res.stats.encoded || 0;
+        state.groups = toSemanticGroups(res.groups, usable);
+        endScan();
+
+        if (!state.groups.length) {
+            renderEmpty(emptyGroupsText());
+        } else {
+            renderGroups(true);
+            // 语义相似不是"一模一样"，自动勾选风险偏高：只提示组数，让用户逐组确认
+            toast(F("sem_found").replace("{n}", String(state.groups.length)), "info");
+        }
+        if (res.truncated) toast(F("sem_truncated"), "warn");
+        refreshSummary();
+    } catch (e) {
+        endScan();
+        const msg = String((e && e.message) || e);
+        toast(F("scan_failed") + msg, "error");
+        renderEmpty(msg);
+    }
+}
+
+/**
+ * 把语义分组转成结果区通用的结构（items 带 role，可直接复用渲染与勾选逻辑）。
+ * 角色规则与后端 keeperLess 保持一致：受保护优先 → 根目录靠前 → 文件更大 → 路径靠前；
+ * 有受保护副本且没勾"仍额外保留一份"时，不再从中挑保留项。
+ */
+function toSemanticGroups(raw, roots) {
+    const hasMain = roots.some((r) => r.main);
+    const out = [];
+    for (const g of raw) {
+        const members = g.members.map((m) => ({ ...m, protected: !!roots[m.root].protected }))
+            .sort((a, b) => {
+                const ua = !!roots[a.root].uniqueOnly;
+                const ub = !!roots[b.root].uniqueOnly;
+                if (ua !== ub) return ua ? 1 : -1;
+                if (a.protected !== b.protected) return a.protected ? -1 : 1;
+                if (a.root !== b.root) return a.root - b.root;
+                if (a.size !== b.size) return b.size - a.size;
+                return String(a.path).localeCompare(String(b.path));
+            });
+        if (members.length < 2) continue;
+        // 与后端一致：勾了"主目录"的根，只保留涉及主目录的组
+        if (hasMain && !members.some((m) => roots[m.root].main)) continue;
+
+        const hasProtected = members.some((m) => m.protected);
+        const firstDup = members.find((m) => !m.protected) || null;
+        // 与后端一致：有受保护副本时不额外保留；要保留的那张若来自"搜索唯一项目"目录，同样不保留
+        const keepRoot = firstDup ? roots[firstDup.root] : null;
+        const keepPath = (hasProtected && (!state.keepSecondary || (keepRoot && keepRoot.uniqueOnly)))
+            ? null
+            : (firstDup && firstDup.path);
+
+        const items = members.map((m) => {
+            const id = ++state.semId;
+            const it = {
+                id, path: m.path, size: m.size || 0,
+                w: 0, h: 0,                       // 语义缓存不存尺寸，界面按"未知"处理
+                mtime: m.mtime || 0, root: m.root,
+                role: m.protected ? "protected" : (keepPath && m.path === keepPath ? "keep" : "dup"),
+            };
+            state.itemById.set(id, it);
+            return it;
+        });
+        out.push({
+            sem: true, exact: false, maxDist: 0,
+            sim: g.sim, minSim: g.minSim, maxSim: g.maxSim, items,
+        });
+    }
+    return out;
+}
+
+// 开始扫描：收起左栏、锁住配置、亮出进度条（两种查找方式共用）
+function beginScan() {
+    setDirEditing(false);
+    setScanning(true);
+    showProgress(true, 0, F("submitting"));
+}
+
+// 扫描收尾：解锁控件并收起进度条（成功 / 取消 / 失败三条路共用）
+function endScan() {
+    setScanning(false);
+    showProgress(false);
 }
 
 function showProgress(visible, pct = 0, text = "", cur = "") {
@@ -567,8 +768,7 @@ async function pollJob() {
             setTimeout(pollJob, 700);
             return;
         }
-        setScanning(false);
-        showProgress(false);
+        endScan();
         toast(F("progress_failed") + e.message, "error");
         return;
     }
@@ -612,8 +812,7 @@ async function pollJob() {
     lastSample = { t: 0, done: 0 };
 
     if (job.state === "error") {
-        setScanning(false);
-        showProgress(false);
+        endScan();
         toast(F("scan_failed") + (job.error || F("unknown_error")), "error");
         return;
     }
@@ -662,8 +861,9 @@ async function fetchAllGroups() {
     }
 }
 
-// 结果区空白时的说明：完全一致档单独说一句，避免用户以为筛选坏了
+// 结果区空白时的说明：语义模式与完全一致档各说各的，避免用户以为筛选坏了
 function emptyGroupsText() {
+    if (state.resultEngine === "sem") return F("empty_sem").replace("{v}", state.semTh.toFixed(2));
     if (state.scanMode === EXACT_MODE) return F("empty_exact");
     return state.skipProtectedOnly ? F("empty_protected_only") : F("empty_groups");
 }
@@ -698,12 +898,14 @@ function isSkippedGroup(items) {
 }
 
 // 组是否要显示（渲染、统计、批量勾选共用这一口径）。
-// state.scanMode 是本次结果用的档位：完全一致档只认逐字节相同的组，
-// 万一后端还是旧版本（会按哈希返回近似组），这里再兜一层。
+//   语义模式：只显示前端算出来的语义分组（后端哈希结果不可能出现在这里）；
+//   哈希模式：state.scanMode 是本次结果用的档位，完全一致档只认逐字节相同的组，
+//             万一后端还是旧版本（会按哈希返回近似组），这里再兜一层。
 function groupShown(g) {
     const items = visibleItems(g);
     if (items.length < 2) return false;
     if (isSkippedGroup(items)) return false;
+    if (state.resultEngine === "sem") return !!g.sem;
     if (state.scanMode === EXACT_MODE && !g.exact) return false;
     return true;
 }
@@ -758,15 +960,26 @@ function buildGroupCard(g) {
     const card = el("div", "sf-group");
     const head = el("div", "sf-group-head");
 
-    const kind = g.exact ? F("kind_exact") : (g.maxDist === 0 ? F("kind_hash") : F("kind_similar"));
-    const badge = el("span", "sf-badge " + (g.exact ? "exact" : "similar"), kind);
+    // 组类型：完全重复 / 哈希一致 / 相似 / 语义相似
+    const kind = g.sem
+        ? F("kind_semantic")
+        : (g.exact ? F("kind_exact") : (g.maxDist === 0 ? F("kind_hash") : F("kind_similar")));
+    const tone = g.sem ? "semantic" : (g.exact ? "exact" : "similar");
+    const badge = el("span", `sf-badge ${tone}`, kind);
     head.appendChild(badge);
 
     const deletable = items.filter(canAutoDelete).length;
     const bytes = items.reduce((s, it) => s + (it.size || 0), 0);
     head.appendChild(el("span", "sf-group-meta", F("group_meta")
             .replace("{n}", String(items.length)).replace("{d}", String(deletable)).replace("{size}", fmtBytes(bytes))));
-    if (!g.exact) {
+    if (g.sem) {
+        // 语义模式给出组内平均余弦；完整区间（最低~最高）放在 title 里
+        const sim = el("span", "sf-group-dist", F("group_sim").replace("{v}", Number(g.sim).toFixed(3)));
+        sim.title = F("group_sim_title")
+            .replace("{min}", Number(g.minSim).toFixed(3))
+            .replace("{max}", Number(g.maxSim).toFixed(3));
+        head.appendChild(sim);
+    } else if (!g.exact) {
         // 组头单行显示，窄窗口下会被截断，所以这里用短文案，完整说法放 title
         const dist = el("span", "sf-group-dist", F("group_dist").replace("{d}", String(g.maxDist)));
         dist.title = F("group_dist_title").replace("{d}", String(g.maxDist));
@@ -820,7 +1033,11 @@ function buildItem(it) {
     pathLine.title = it.path;
     box.appendChild(pathLine);
 
-    box.appendChild(el("div", "sf-item-meta", `${it.w}×${it.h} · ${fmtBytes(it.size)}`));
+    // 语义结果没有宽高（缓存里只存路径/大小/时间），只显示大小并给出"未知尺寸"提示
+    const dims = it.w && it.h ? `${it.w}×${it.h} · ` : "";
+    const meta = el("div", "sf-item-meta", `${dims}${fmtBytes(it.size)}`);
+    if (!(it.w && it.h)) meta.title = F("size_unknown");
+    box.appendChild(meta);
 
     // 整块可点：切换选中；复选框自身的点击交给原生处理
     box.addEventListener("click", (e) => {
@@ -935,11 +1152,13 @@ function refreshSummary() {
         if (it) { selCount++; selBytes += it.size || 0; }
     }
 
-    // 缓存命中数放在摘要里，方便确认"第二次扫描确实走了缓存"
+    // 缓存命中数放在摘要里，方便确认"第二次扫描确实走了缓存"；
+    // 语义模式再加一项"本次新编码"，一眼能看出有没有复用语义搜索的缓存
     $("sf_summary").textContent = state.groups.length
         ? F("summary_main")
             .replace("{g}", String(groupCount)).replace("{d}", String(delCount)).replace("{size}", fmtBytes(bytes))
             + (state.cached ? F("summary_cached").replace("{n}", String(state.cached)) : "")
+            + (state.resultEngine === "sem" && state.encoded ? F("summary_encoded").replace("{n}", String(state.encoded)) : "")
             + (selCount ? F("summary_selected").replace("{n}", String(selCount)).replace("{size}", fmtBytes(selBytes)) : "")
         : F("not_scanned");
 
@@ -1050,64 +1269,87 @@ function autoSelectByStrategy(strategy) {
 
 // ---------------------------------------------------------------- 删除
 
-async function deleteSelected() {
-    if (state.deleting || state.scanning) return;
-    const ids = [...state.selected];
-    if (!ids.length) return;
+// 删除前确认：两种查找方式的文案相同，只有实际删除通道不同
+async function confirmDelete(items) {
+    const bytes = items.reduce((s, it) => s + (it.size || 0), 0);
+    const msg = F("confirm_delete_msg").replace("{n}", String(items.length)).replace("{size}", fmtBytes(bytes));
+    return (await showMessageBox(F("confirm_delete_title"), msg, "YES_NO", "WARNING")) === "YES";
+}
 
-    let bytes = 0;
-    for (const id of ids) {
-        const it = state.itemById.get(id);
-        if (it) bytes += it.size || 0;
+/**
+ * 删除结果的统一记账：成功的从选中里去掉并标记已删，失败的最多列 8 条弹窗。
+ * @param {{deleted:number, freedBytes:number, items:Array}} res
+ * @param {Map<string, number>} idByPath 回收站只认路径，用它把 id 认回来
+ */
+async function finishDelete(res, idByPath) {
+    const failed = [];
+    for (const r of res.items || []) {
+        const id = r.id != null ? r.id : idByPath.get(r.path);
+        if (r.ok) {
+            if (id != null) { state.deleted.add(id); state.selected.delete(id); }
+        } else {
+            failed.push({ ...r, id });
+        }
     }
+    renderGroups(true);
+    if (res.deleted) {
+        toast(F("deleted").replace("{n}", String(res.deleted)).replace("{size}", fmtBytes(res.freedBytes)), "success");
+    }
+    if (!failed.length) return;
 
-    const msg = F("confirm_delete_msg").replace("{n}", String(ids.length)).replace("{size}", fmtBytes(bytes));
-    const ans = await showMessageBox(F("confirm_delete_title"), msg, "YES_NO", "WARNING");
-    if (ans !== "YES") return;
+    const lines = failed.slice(0, 8).map((f) => F("fail_line")
+        .replace("{name}", baseName(f.path) || "?")
+        .replace("{error}", f.error || F("fail_unknown")));
+    const more = failed.length > 8 ? F("more_fail").replace("{n}", String(failed.length - 8)) : "";
+    await showMessageBox(
+        F("partial_title"),
+        F("partial_msg")
+            .replace("{ok}", String(res.deleted || 0))
+            .replace("{n}", String(failed.length))
+            .replace("{lines}", lines.join("\n"))
+            .replace("{more}", more),
+        "OK",
+        "WARNING"
+    );
+}
 
+/**
+ * 删除外壳：确认 → 执行 → 记账 → 收尾。
+ * 哈希结果走后端 /delete（它还要维护索引），语义结果走系统回收站。
+ * @param {Array} items 待删项，需要 id / path / size
+ * @param {(items) => Promise<object>} run 实际删除，返回 {deleted, freedBytes, items}
+ */
+async function runDelete(items, run) {
+    if (!items.length || !(await confirmDelete(items))) return;
+    const idByPath = new Map(items.map((it) => [it.path, it.id]));
     state.deleting = true;
     $("sf_scan").disabled = true;      // 删除期间不允许再起扫描任务
     try {
-        const res = await trashSelectedFiles(ids);
-
-        const failed = [];
-        for (const it of (res.items || [])) {
-            if (it.ok) {
-                state.deleted.add(it.id);
-                state.selected.delete(it.id);
-            } else {
-                failed.push(it);
-            }
-        }
-
-        renderGroups(true);
-
-        if (res.deleted) {
-            toast(F("deleted").replace("{n}", String(res.deleted)).replace("{size}", fmtBytes(res.freedBytes)), "success");
-        }
-        if (failed.length) {
-            const lines = failed.slice(0, 8).map((f) => F("fail_line")
-                .replace("{name}", baseName(f.path) || "?")
-                .replace("{error}", f.error || F("fail_unknown")));
-            const more = failed.length > 8 ? F("more_fail").replace("{n}", String(failed.length - 8)) : "";
-            await showMessageBox(
-                F("partial_title"),
-                F("partial_msg")
-                    .replace("{ok}", String(res.deleted || 0))
-                    .replace("{n}", String(failed.length))
-                    .replace("{lines}", lines.join("\n"))
-                    .replace("{more}", more),
-                "OK",
-                "WARNING"
-            );
-        }
+        await finishDelete(await run(items), idByPath);
     } catch (e) {
-        toast(F("delete_failed") + e.message, "error");
+        toast(F("delete_failed") + ((e && e.message) || e), "error");
     } finally {
         state.deleting = false;
         $("sf_scan").disabled = false;
         refreshSummary();
     }
+}
+
+async function deleteSelected() {
+    if (state.deleting || state.scanning) return;
+    const ids = [...state.selected];
+    if (!ids.length) return;
+    const items = ids.map((id) => state.itemById.get(id)).filter(Boolean);
+
+    if (state.resultEngine === "sem") {
+        // 分组是前端算的，simindex 的 /delete 不认识这些 id；
+        // 勾选阶段已排除受保护项，这里再按根目录复核一次路径，防止结果过期后删到范围外
+        const rootKeys = state.roots.filter((r) => r.path && r.st === "on").map((r) => dirKey(r.path));
+        const safe = items.filter((it) => it.role !== "protected"
+            && rootKeys.some((k) => isUnderKey(dirKey(it.path), k)));
+        return runDelete(safe, (list) => trashSemanticFiles(list.map((it) => it.path)));
+    }
+    return runDelete(items, () => trashSelectedFiles(ids));
 }
 
 // ---------------------------------------------------------------- 缓存
@@ -1179,8 +1421,29 @@ function bindUI() {
     $("sf_clear_cache").addEventListener("click", clearCache);
     $("sf_cache_path").addEventListener("click", () => revealInExplorer($("sf_cache_path").dataset.path));
 
-    $("sf_mode").value = String(state.mode);
-    // 换预设只填数值，勾选状态由用户自己决定
+    // 查找方式：切换只改界面，不清结果（换回原方式还能看上一轮结果，重新扫描才覆盖）
+    $("sf_engine").addEventListener("click", (e) => {
+        const btn = e.target.closest("button[data-engine]");
+        if (!btn || state.scanning) return;
+        const next = btn.dataset.engine === "sem" ? "sem" : "hash";
+        if (next === state.engine) return;
+        state.engine = next;
+        updateEngineUI();
+        saveState();
+    });
+
+    // 语义阈值：滑块拖动时实时显示，松手才落盘；数字框失焦/回车时校正
+    const setSemTh = (v, save = true) => {
+        state.semTh = clampSemTh(v);
+        syncSemUI();
+        if (save) saveState();
+    };
+    $("sf_sem_th").addEventListener("input", () => setSemTh($("sf_sem_th").value, false));
+    $("sf_sem_th").addEventListener("change", saveState);
+    $("sf_sem_th_num").addEventListener("change", () => setSemTh($("sf_sem_th_num").value));
+    $("sf_sem_reset").addEventListener("click", () => setSemTh(SEM_TH_DEFAULT));
+
+    // 换预设只填数值，勾选状态由用户自己决定（下拉框的初始值由 initSimilarFinder 对齐）
     $("sf_mode").addEventListener("change", (e) => {
         state.mode = Number(e.target.value);
         applyPreset(state.mode);
@@ -1282,19 +1545,21 @@ export async function initSimilarFinder() {
     await loadState();
     renderRoots();
     $("sf_mode").value = String(state.mode);   // 先对齐下拉框，档位说明才取得到正确的名字
-    updateModeUI();
+    updateEngineUI();
     bindUI();
-    renderCachePath(getCacheDir());
 
-    try {
-        await ensureBackend();
-    } catch (e) {
-        // 把后端自己的 stderr 贴出来：这类问题（路径不可写、被杀软拦、端口被占）
-        // 在控制台里翻起来太麻烦，直接显示在窗口里更省事
-        const tail = getBackendLogs().slice(-6).join("\n");
-        renderEmpty(F("backend_not_started") + e.message + (tail ? "\n\n" + F("diag") + "\n" + tail : ""));
-        console.error(e, getBackendLogs());
-        return;
+    // 语义模式不用哈希后端；等真正开始扫描哈希时再拉起（见 startScan）
+    if (state.engine !== "sem") {
+        try {
+            await ensureBackend();
+        } catch (e) {
+            // 把后端自己的 stderr 贴出来：这类问题（路径不可写、被杀软拦、端口被占）
+            // 在控制台里翻起来太麻烦，直接显示在窗口里更省事
+            const tail = getBackendLogs().slice(-6).join("\n");
+            renderEmpty(F("backend_not_started") + e.message + (tail ? "\n\n" + F("diag") + "\n" + tail : ""));
+            console.error(e, getBackendLogs());
+            return;
+        }
     }
 
     // 有上次的目录配置就直接提示可以扫描

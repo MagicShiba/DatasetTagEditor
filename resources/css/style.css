@@ -686,6 +686,12 @@ input[type="radio"] {
   padding: 4px;
   margin-bottom: 4px;
 }
+
+/* 面板内说明文字后的操作按钮：与说明拉开一点距离 */
+.panel > .markdown + .btn {
+  margin-top: 8px;
+}
+
 #load-panel {
   border-radius: 0px;
   transition: background-color 0.2s, outline-color 0.2s;
@@ -1505,10 +1511,7 @@ input[type="radio"] {
 .rename-table-wrap {
   flex: 1;
   min-height: 0;
-  max-height: none;
   overflow-y: auto;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
 }
 
 .rename-table {
@@ -1517,18 +1520,14 @@ input[type="radio"] {
   font-size: 13px;
 }
 
-.rename-col-preview {
-  width: 48px;
-  min-width: 48px;
-}
-
-.rename-col-name {
-  width: auto;
-}
-
+/* 预览 / 删除列固定宽度 */
+.rename-col-preview,
 .rename-col-del {
   width: 48px;
   min-width: 48px;
+}
+
+.rename-col-del {
   text-align: center;
 }
 
@@ -1542,8 +1541,11 @@ input[type="radio"] {
   z-index: 1;
 }
 
+/* 竖向分割线：表头与单元格共用 */
 .rename-table th.rename-col-name,
-.rename-table th.rename-col-del {
+.rename-table th.rename-col-del,
+.rename-table td.rename-col-name,
+.rename-table td.rename-col-del {
   border-left: 1px solid var(--border);
 }
 
@@ -1554,29 +1556,21 @@ input[type="radio"] {
   height: 48px;
 }
 
-/* 竖向分割线 */
-.rename-table td.rename-col-name,
-.rename-table td.rename-col-del {
-  border-left: 1px solid var(--border);
-}
-
 .rename-table td.rename-col-preview {
   padding: 4px;
 }
 
-.rename-table input[type="text"] {
-  background: transparent;
+/* 文件名输入框：内容仍是单行文本，过长时按字符换行；
+   高度随内容变化（field-sizing），再由单元格 flex 垂直居中 */
+.rename-name-cell textarea.rename-name-input {
+  flex: 1;
+  min-width: 0;
   border: none;
-  padding: 4px;
-  width: 100%;
-  height: 100%;
-  box-sizing: border-box;
-  font-size: 13px;
-}
-
-.rename-table input[type="text"]:focus {
-  border-bottom: 1px solid var(--accent);
-  outline: none;
+  background: transparent;
+  field-sizing: content;
+  resize: none;
+  overflow: hidden;
+  overflow-wrap: anywhere;
 }
 
 .rename-thumb {
@@ -1593,17 +1587,18 @@ input[type="radio"] {
   opacity: 0.5;
 }
 
-/* 与左侧画廊选中图像对应的行 */
-.rename-table tr.selected {
+/* 画廊选中的行 / Shift 多选的行，共用同一高亮 */
+.rename-table tr.selected td,
+.rename-table tr.multi-selected td {
   background: var(--accent-soft);
 }
 
-.rename-table tr.selected td:first-child {
+.rename-table tr.selected td:first-child,
+.rename-table tr.multi-selected td:first-child {
   box-shadow: inset 3px 0 0 var(--accent);
 }
 
-.rename-table tr.marked-delete input[type="text"] {
-  text-decoration: line-through;
+.rename-table tr.marked-delete textarea.rename-name-input {
   color: var(--text-dim);
 }
 
@@ -1649,6 +1644,76 @@ input[type="radio"] {
 .rename-table input[type="checkbox"].rename-del-cb:checked::after {
   opacity: 1;
   color: var(--danger);
+}
+
+/* ---------- 标题行 / 还原按钮 / LLM 自动重命名 ---------- */
+
+/* 标题行：文件列表 + 作用范围 + 自动重命名按钮，三者同一行 */
+.rename-header-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.rename-header-row .field-label {
+  margin: 0;
+  white-space: nowrap;
+}
+
+.rename-header-row .small-note {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 自动重命名按钮始终靠右（作用范围提示占据左侧剩余空间） */
+.rename-header-row .btn {
+  flex: none;
+  margin-left: auto;
+}
+
+/* 文件名单元格：输入框 + 还原按钮 */
+.rename-name-cell {
+  display: flex;
+  align-items: center;
+  min-height: 100%;
+}
+
+/* 聚焦下划线画在单元格底部：文本框高度随内容变化时下划线位置不动 */
+.rename-name-cell:focus-within {
+  box-shadow: inset 0 -1px 0 var(--accent);
+}
+
+/* 还原按钮：把文件名恢复为磁盘上的原始名称 */
+.rename-restore-btn {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  margin-right: 3px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.rename-restore-btn:hover {
+  background: var(--hover-bg);
+  color: var(--accent);
+}
+
+.rename-restore-btn:disabled {
+  opacity: 0.3;
+  cursor: default;
+  background: transparent;
+  color: var(--text-dim);
 }
 
 /* ============ 设置 ============ */
@@ -1701,7 +1766,8 @@ input[type="radio"] {
   font-size: 13px;
 }
 
-#clear-cache-box {
+/* 设置行内的“清除缓存”按钮 + 结果文本 */
+.cache-box {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -3150,7 +3216,7 @@ input[type="radio"] {
 
 /* 系统 / 用户 / 模型 / 思考过程 / 错误 使用不同颜色区分 */
 .llm-history-block.system .llm-history-block-title { color: var(--history-system-title); text-align: center; }
-.llm-history-block.user .llm-history-block-title { color: var(--history-user-title); }
+.llm-history-block.user .llm-history-block-title { color: var(--history-user-title); text-align: right; }
 .llm-history-block.model .llm-history-block-title { color: var(--history-model-title); }
 .llm-history-block.reasoning .llm-history-block-title { color: var(--history-reasoning-title); }
 .llm-history-block.error .llm-history-block-title { color: var(--history-error-title); }
@@ -3188,10 +3254,6 @@ input[type="radio"] {
   padding-right: 5px;
   background: var(--history-user-bg);
   margin-left: 16px;
-}
-
-.llm-history-block.user .llm-history-block-title {
-  text-align: right;
 }
 
 /* 正文不拉伸到整行，按实际文字宽度显示；过长时仍受容器宽度限制 */

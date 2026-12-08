@@ -487,40 +487,25 @@ function scheduleThumbFlush() {
 async function loadThumbInto(img, path, maxRes) {
     try {
         const ck = thumbCacheKey(path, maxRes);
-        if (thumbUrlCache.has(ck)) {
+        const cached = thumbUrlCache.get(ck);
+        if (cached) {
             if (img.isConnected) {
-                img.src = thumbUrlCache.get(ck);
+                img.src = cached;
                 img.dataset.loaded = "1";
             }
             return;
         }
-        let mtime = 0;
-        const st = await api.getStats(path);
-        if (st && st.modifiedAt) mtime = st.modifiedAt;
-        let url;
-        if (maxRes > 0) {
-            const key = thumbs.md5Key(path, maxRes, mtime);
-            if (await thumbs.thumbCacheExists(key)) {
-                url = thumbs.getThumbCacheUrl(key) || thumbs.getOriginalImageUrl(path);
-            } else {
-                url = thumbs.getOriginalImageUrl(path);
-                thumbs.generateThumbnail(path, maxRes, mtime).then(k => {
-                    if (k) {
-                        const newUrl = thumbs.getThumbCacheUrl(k);
-                        if (!newUrl) return;
-                        thumbUrlCache.set(ck, newUrl);
-                        if (img.isConnected) {
-                            img.src = newUrl;
-                            img.dataset.loaded = "1";
-                        }
-                    }
-                }).catch(() => {});
+        // 后台生成完成后再替换为缩略图（缓存起来供后续复用）
+        const url = await thumbs.resolveThumbUrl(path, maxRes, (newUrl) => {
+            thumbUrlCache.set(ck, newUrl);
+            if (img.isConnected) {
+                img.src = newUrl;
+                img.dataset.loaded = "1";
             }
-        } else {
-            url = thumbs.getOriginalImageUrl(path);
-        }
-        if (url) thumbUrlCache.set(ck, url);
-        if (url && img.isConnected) {
+        });
+        if (!url) return;
+        thumbUrlCache.set(ck, url);
+        if (img.isConnected) {
             img.src = url;
             img.dataset.loaded = "1";
             img.onerror = () => { img.src = ERROR_SRC; };
@@ -529,10 +514,6 @@ async function loadThumbInto(img, path, maxRes) {
         // 忽略加载失败
     }
 }
-
-// ================================================================
-// 缩略图 key 导出（thumbnails 模块）
-// ================================================================
 
 // 更新画廊状态区域
 export function updateGalleryStateDisplay(imgs) {

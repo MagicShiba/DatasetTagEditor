@@ -57,6 +57,19 @@
             <div class="sf-side-scroll">
                 <section class="sf-block">
                     <div class="sf-block-head">
+                        <span data-i18n="similar.section_engine">查找方式</span>
+                    </div>
+                    <div class="sf-engine sf-view-toggle" id="sf_engine" role="group" data-i18n-aria-label="similar.section_engine" aria-label="查找方式">
+                        <button class="btn compact active" data-engine="hash" data-i18n="similar.engine_hash"
+                                data-i18n-title="similar.engine_hash_title" title="按 pHash/dHash/wHash/颜色判定：快，但对裁剪不敏感">哈希结构</button>
+                        <button class="btn compact" data-engine="sem" data-i18n="similar.engine_sem"
+                                data-i18n-title="similar.engine_sem_title" title="按 Embedding 余弦相似度判定：能识别裁剪、重压缩、调色，需要本地模型">语义向量</button>
+                    </div>
+                    <div class="sf-hint" data-i18n="similar.engine_hint">哈希快、不依赖模型，但对裁剪失明；语义更接近人眼，复用「语义搜索」已建好的向量缓存。</div>
+                </section>
+
+                <section class="sf-block" id="sf_hash_block">
+                    <div class="sf-block-head">
                         <span data-i18n="similar.section_threshold">相似度判定</span>
                         <button class="btn compact" id="sf_th_reset" data-i18n="similar.th_reset"
                                 data-i18n-title="similar.th_reset_title" title="把四项数值恢复成“标准”档">恢复标准</button>
@@ -113,6 +126,22 @@
                             <span class="sf-th-desc" data-i18n="similar.th_color_desc">配色差异（%），挡掉色调明显不同的图；灰度图跳过</span>
                         </div>
                     </div>
+                </section>
+
+                <!-- 语义模式：余弦阈值 + 缓存说明。钩子逻辑见 semSimilar.js -->
+                <section class="sf-block" id="sf_sem_block" hidden>
+                    <div class="sf-block-head">
+                        <span data-i18n="similar.section_sem">语义相似度</span>
+                        <button class="btn compact" id="sf_sem_reset" data-i18n="similar.sem_reset"
+                                data-i18n-title="similar.sem_reset_title" title="恢复默认阈值 0.92">恢复默认</button>
+                    </div>
+                    <div class="sf-th-row">
+                        <label class="sf-th-head" for="sf_sem_th_num" data-i18n="similar.sem_threshold">余弦阈值</label>
+                        <input type="range" class="sf-th-range" id="sf_sem_th" min="0.60" max="0.99" step="0.01" value="0.92">
+                        <input type="number" class="sf-th-num" id="sf_sem_th_num" min="0.60" max="0.99" step="0.01" value="0.92">
+                    </div>
+                    <div class="sf-mode-desc" id="sf_sem_desc"></div>
+                    <div class="sf-hint" data-i18n="similar.sem_cache_hint">向量缓存与「语义搜索」共用 cache/semantic：已经编过的目录直接复用，只补缺的那几张，不会重复建缓存。</div>
                 </section>
 
                 <section class="sf-block">

@@ -250,6 +250,15 @@ export function dirKey(p) {
     return canonicalPath(p).toLowerCase();
 }
 
+/**
+ * 两个"已经 dirKey 过"的路径是否构成父子关系（含相等）。
+ * 循环里比较大量文件时用它是 O(1) 字符串操作，不必反复规范化。
+ */
+export function isUnderKey(key, dirKeyStr) {
+    if (!dirKeyStr) return false;
+    return key === dirKeyStr || key.startsWith(dirKeyStr.endsWith("/") ? dirKeyStr : dirKeyStr + "/");
+}
+
 // 应用根目录（Neutralino 注入的 NL_PATH）；浏览器模式下为空串。
 // 各处拼 cache/ 路径都从这里出发，别各自再写一遍 replace。
 export function appRoot() {

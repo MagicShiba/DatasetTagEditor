@@ -2,7 +2,7 @@
 
 import { app, renderGallery, applyColumns, updateGalleryStateDisplay, sortGalleryPaths, invalidateThumbUrlCache, resetThumbImages, updateThumbBadge, updateThumbCaption } from "./app.js";
 import { config, settings, getSetting, setSetting, SETTINGS_DEFAULT, SETTINGS_DESCRIPTIONS, SETTINGS_HIDDEN, LLM_CONFIG_DEFAULT, LLM_FN_DEFAULT, LLM_PROMPT_DEFAULT, PROMPT_KINDS, getActivePrompt, getActiveProfile, setActiveProfile, saveProfile, parseImageSize } from "./config.js";
-import { t, tName, appendNameSuffix, setLang, applyI18n, discoverLanguages, getAvailableLanguages } from "./i18n.js";
+import { t, tf, tName, appendNameSuffix, setLang, applyI18n, discoverLanguages, getAvailableLanguages } from "./i18n.js";
 import { PathFilter, FilterMode, FilterLogic, SortBy, SortOrder, joinTagsWithSepts } from "./dataset.js";
 import { TagFilterState } from "./tagfilter_state.js";
 import * as api from "./api.js";
@@ -487,9 +487,9 @@ function syncGallerySelectionHighlight() {
 
 // 同步重命名区高亮：与画廊当前选中图像保持一致
 function syncRenameSelectionHighlight() {
-    document.querySelectorAll("#df_rename tbody tr").forEach(tr => {
-        tr.classList.toggle("selected", !!app.gallerySelectedPath && tr.dataset.path === app.gallerySelectedPath);
-    });
+    for (const [path, tr] of renameRows) {
+        tr.classList.toggle("selected", path === app.gallerySelectedPath);
+    }
 }
 
 // 异步刷新状态栏"分辨率"行：原图尺寸、宽高比与 [] 中的 64 倍数分辨率；
@@ -1363,11 +1363,11 @@ function boxIssueDetails(box) {
     const max = getCoordRange();
     const d = [];
     // x1/y1 大于等于上限（含大于上限）
-    if (x1 >= max) d.push(`${label}.x1=${x1} ${t("extra_tools.reason_x1y1_ge1").replace("{max}", String(max))}`);
-    if (y1 >= max) d.push(`${label}.y1=${y1} ${t("extra_tools.reason_x1y1_ge1").replace("{max}", String(max))}`);
+    if (x1 >= max) d.push(`${label}.x1=${x1} ${tf("extra_tools.reason_x1y1_ge1", { max })}`);
+    if (y1 >= max) d.push(`${label}.y1=${y1} ${tf("extra_tools.reason_x1y1_ge1", { max })}`);
     // 其它坐标大于上限（x2/y2）
-    if (x2 > max) d.push(`${label}.x2=${x2} ${t("extra_tools.reason_over").replace("{max}", String(max))}`);
-    if (y2 > max) d.push(`${label}.y2=${y2} ${t("extra_tools.reason_over").replace("{max}", String(max))}`);
+    if (x2 > max) d.push(`${label}.x2=${x2} ${tf("extra_tools.reason_over", { max })}`);
+    if (y2 > max) d.push(`${label}.y2=${y2} ${tf("extra_tools.reason_over", { max })}`);
     // 顺序错误
     if (x1 > x2) d.push(`${label}: x1(${x1})>x2(${x2}) ${t("extra_tools.reason_order")}`);
     if (y1 > y2) d.push(`${label}: y1(${y1})>y2(${y2}) ${t("extra_tools.reason_order")}`);
@@ -1378,13 +1378,13 @@ function boxIssueDetails(box) {
 function emptyIssueText(issue) {
     switch (issue.kind) {
         case "container":
-            return t("extra_tools.detail_empty_container").replace("{key}", issue.key);
+            return tf("extra_tools.detail_empty_container", { key: issue.key });
         case "empty_label":
             return t("extra_tools.detail_empty_label");
         case "empty_coords":
-            return t("extra_tools.detail_empty_coords").replace("{label}", issue.label);
+            return tf("extra_tools.detail_empty_coords", { label: issue.label });
         case "invalid_coords":
-            return t("extra_tools.detail_invalid_coords").replace("{label}", issue.label);
+            return tf("extra_tools.detail_invalid_coords", { label: issue.label });
         case "invalid_item":
             return t("extra_tools.detail_invalid_item");
         default:
@@ -1436,9 +1436,9 @@ function runJsonCheck() {
     }
     // 统计
     summaryEl.innerHTML =
-        t("extra_tools.summary_total").replace("{n}", String(total)) + "<br>" +
-        t("extra_tools.summary_with_json").replace("{n}", String(withJson)) + "<br>" +
-        t("extra_tools.summary_bad").replace("{n}", String(badPaths.length));
+        tf("extra_tools.summary_total", { n: total }) + "<br>" +
+        tf("extra_tools.summary_with_json", { n: withJson }) + "<br>" +
+        tf("extra_tools.summary_bad", { n: badPaths.length });
     // 列表（重建前先隐藏悬浮预览，避免旧行被移除后预览残留）
     hideLlmPreview();
     renderIssueRows(listEl, badPaths, t("extra_tools.empty"));
@@ -1480,8 +1480,8 @@ function runNewlineCheck() {
         }
     }
     summaryEl.innerHTML =
-        t("extra_tools.summary_total").replace("{n}", String(total)) + "<br>" +
-        t("extra_tools.summary_newline_bad").replace("{n}", String(badPaths.length));
+        tf("extra_tools.summary_total", { n: total }) + "<br>" +
+        tf("extra_tools.summary_newline_bad", { n: badPaths.length });
     hideLlmPreview();
     renderIssueRows(listEl, badPaths, t("extra_tools.newline_empty"));
     toggleNewlineCheckPanel(true);
@@ -1588,7 +1588,7 @@ async function runConvertBboxOrder() {
     }
     app.datasetDirty = true;
     refreshAll();
-    showToast(t("extra_tools.convert_done").replace("{img}", String(images)).replace("{n}", String(blocks)), "success");
+    showToast(tf("extra_tools.convert_done", { img: images, n: blocks }), "success");
 }
 
 // 批量转换边界框坐标：目标格式取自设置 bbox_coordinate_range，
@@ -1601,7 +1601,7 @@ async function runConvertBboxRange() {
     const target = getCoordRange() === 1000 ? "0~1000" : "0~1";
     const ok = await showConfirmDialog(
         t("extra_tools.convert_bbox_title"),
-        t("extra_tools.convert_bbox_confirm").replace("{target}", target),
+        tf("extra_tools.convert_bbox_confirm", { target }),
         [
             { key: "ok", label: t("common.apply"), cls: "primary" },
             { key: "cancel", label: t("common.cancel") },
@@ -1627,7 +1627,7 @@ async function runConvertBboxRange() {
     }
     app.datasetDirty = true;
     refreshAll();
-    showToast(t("extra_tools.convert_done").replace("{img}", String(images)).replace("{n}", String(blocks)), "success");
+    showToast(tf("extra_tools.convert_done", { img: images, n: blocks }), "success");
 }
 
 /**
@@ -1658,7 +1658,7 @@ async function openChildWindow(page, { title, width, height, minWidth, minHeight
         });
     } catch (e) {
         console.warn("window.create failed", e);
-        showToast(t("extra_tools.open_failed").replace("{name}", title) + errText(e), "error");
+        showToast(tf("extra_tools.open_failed", { name: title }) + errText(e), "error");
     }
 }
 
@@ -2815,18 +2815,18 @@ async function loadHistoryImageFromFile(img, path) {
 // 显示历史记录中的缩略图：记录中保存的是原图地址，这里优先使用缩略图缓存
 async function loadHistoryImage(img, path) {
     if (!path || !img.isConnected) return;
-    const maxRes = getSetting("max_resolution") || 128;
     const stats = await api.getStats(path);
     if (!stats) {
         img.remove();
         return;
     }
-    const mtime = stats.modifiedAt || 0;
-    // 数据集已挂载时生成并缓存缩略图（已有缓存会直接返回）；失败则读取本地文件缩放
-    const key = await thumbs.generateThumbnail(path, maxRes, mtime).catch(() => "");
-    if (key && img.isConnected) {
-        const url = thumbs.getThumbCacheUrl(key);
-        if (url) { img.src = url; return; }
+    // 数据集已挂载时用缩略图缓存（未生成则先显示原图，后台生成后替换）；未挂载时读取本地文件
+    const url = await thumbs.resolveThumbUrl(path, getSetting("max_resolution") || 128, (u) => {
+        if (img.isConnected) img.src = u;
+    });
+    if (url) {
+        if (img.isConnected) img.src = url;
+        return;
     }
     await loadHistoryImageFromFile(img, path);
 }
@@ -3812,33 +3812,33 @@ function updateSrSelectedTags() {
 
 let renamePaths = [];
 let renameDeleteSet = new Set();
+// Shift 多选集合：为空时「自动重命名」作用于整个列表
+let renameSelectedSet = new Set();
+// 路径 -> 表格行元素，避免用属性选择器拼接含反斜杠/引号的路径
+let renameRows = new Map();
+// LLM 批量重命名是否正在运行（运行期间禁止重复触发）
+let renameLlmRunning = false;
 
 function initRename() {
-    document.getElementById("btn_apply_rename").addEventListener("click", () => {
-        applyRename();
+    document.getElementById("btn_apply_rename").addEventListener("click", applyRename);
+    // 自动重命名：有选中项时只处理选中项，否则处理整个列表（跳过标记删除的行）
+    document.getElementById("btn_llm_rename").addEventListener("click", () => {
+        const selected = renamePaths.filter(p => renameSelectedSet.has(p) && !renameDeleteSet.has(p));
+        const targets = selected.length > 0
+            ? selected
+            : renamePaths.filter(p => !renameDeleteSet.has(p));
+        if (targets.length === 0) return;
+        llmRenamePaths(targets);
     });
 }
 
-// 为文件操作表格的预览列加载缩略图：
-// 优先使用缩略图缓存；未生成时先用原图占位，后台生成完成后替换为缩略图
+// 为文件操作表格的预览列加载缩略图：优先使用缓存，未生成时先显示原图，
+// 后台生成完成后替换为缩略图
 async function loadRenameThumb(img, path) {
-    const maxRes = getSetting("max_resolution") || 0;
-    if (maxRes <= 0) { img.src = thumbs.getOriginalImageUrl(path); return; }
-    try {
-        let mtime = 0;
-        const st = await api.getStats(path);
-        if (st && st.modifiedAt) mtime = st.modifiedAt;
-        const key = thumbs.md5Key(path, maxRes, mtime);
-        if (await thumbs.thumbCacheExists(key)) {
-            const url = thumbs.getThumbCacheUrl(key);
-            if (url) { img.src = url; return; }
-        }
-        img.src = thumbs.getOriginalImageUrl(path);
-        thumbs.generateThumbnail(path, maxRes, mtime).then(k => {
-            const url = k && thumbs.getThumbCacheUrl(k);
-            if (url && img.isConnected) img.src = url;
-        }).catch(() => {});
-    } catch (e) { /* 忽略加载失败 */ }
+    const url = await thumbs.resolveThumbUrl(path, getSetting("max_resolution") || 0, (u) => {
+        if (img.isConnected) img.src = u;
+    });
+    if (url && img.isConnected) img.src = url;
 }
 
 // 文件操作页可见时才刷新重命名列表（切换排序时调用，避免后台无谓排序开销）
@@ -3853,14 +3853,33 @@ async function populateRename() {
     hideLlmPreview();
     renamePaths = await sortGalleryPaths(app.dte.getImgPathList());
     renameDeleteSet = new Set();
+    renameSelectedSet = new Set();
+    renameRows = new Map();
+    // 未启用 LLM 自动重命名时隐藏标题行的按钮
+    const llmBtn = document.getElementById("btn_llm_rename");
+    if (llmBtn) llmBtn.style.display = getSetting("llm_rename_enabled") === false ? "none" : "";
     if (renamePaths.length === 0) {
         tbody.innerHTML = `<tr><td colspan="3" class="small-note">(empty)</td></tr>`;
+        syncRenameSelectionUI();
         return;
     }
     tbody.innerHTML = "";
-    renamePaths.forEach((path, i) => {
+    renamePaths.forEach((path) => {
         const tr = document.createElement("tr");
-        tr.dataset.path = path;
+        renameRows.set(path, tr);
+        // 行点击：Shift+点击加入/移出多选，单独点击清除全部选中
+        // 点在输入框 / 按钮上时不改变选中，避免编辑文件名时误清空
+        tr.addEventListener("click", (e) => {
+            if (e.target.closest("input, textarea, button")) return;
+            if (e.shiftKey) {
+                if (renameSelectedSet.has(path)) renameSelectedSet.delete(path);
+                else renameSelectedSet.add(path);
+            } else {
+                renameSelectedSet.clear();
+            }
+            syncRenameSelectionUI();
+        });
+
         const tdThumb = document.createElement("td");
         const img = document.createElement("img");
         img.className = "rename-thumb";
@@ -3872,30 +3891,68 @@ async function populateRename() {
 
         const tdName = document.createElement("td");
         tdName.className = "rename-col-name";
-        const input = document.createElement("input");
-        input.type = "text";
+        // 文件名单元格：输入框 + 还原按钮（还原为磁盘上的原始文件名）
+        const nameCell = document.createElement("div");
+        nameCell.className = "rename-name-cell";
+        // 用 textarea 代替单行 input：文件名过长时按字符换行显示为多行，
+        // 但内容始终是单行文本（回车被拦截、粘贴进来的换行会被移除）
+        const input = document.createElement("textarea");
+        input.className = "rename-name-input";
+        input.spellcheck = false;
         input.value = getStem(path);
-        input.dataset.index = i;
-        input.dataset.path = path;
         bindAutocomplete(input, { appendComma: false });
-        tdName.appendChild(input);
+        const restoreBtn = document.createElement("button");
+        restoreBtn.type = "button";
+        restoreBtn.className = "rename-restore-btn";
+        restoreBtn.textContent = "↺";
+        restoreBtn.title = t("file_ops.restore_name");
+        restoreBtn.dataset.i18nTitle = "file_ops.restore_name";
+        // 已与原始名称一致时按钮置灰
+        const syncRestoreBtn = () => { restoreBtn.disabled = input.value === getStem(path); };
+        restoreBtn.addEventListener("click", () => {
+            input.value = getStem(path);
+            syncRestoreBtn();
+            input.focus();
+        });
+        input.addEventListener("input", () => {
+            // 移除换行符，保证文件名仍是单行文本（换行只用于显示）
+            const clean = input.value.replace(/[\r\n]+/g, "");
+            if (clean !== input.value) {
+                const pos = Math.min(input.selectionStart, clean.length);
+                input.value = clean;
+                input.setSelectionRange(pos, pos);
+            }
+            syncRestoreBtn();
+        });
+        // 回车不插入换行（自动补全已消费的回车不受影响）
+        input.addEventListener("keydown", (e) => {
+            if (e.key === "Enter") e.preventDefault();
+        });
+        // 点击单元格空白处聚焦输入框，保持原来的点击区域大小
+        nameCell.addEventListener("click", (e) => {
+            if (e.target === nameCell) input.focus();
+        });
+        syncRestoreBtn();
+        nameCell.append(input, restoreBtn);
+        tdName.appendChild(nameCell);
 
         const tdDel = document.createElement("td");
         tdDel.className = "rename-col-del";
         const delCb = document.createElement("input");
         delCb.type = "checkbox";
         delCb.className = "rename-del-cb";
-        delCb.dataset.path = path;
         delCb.title = t("file_ops.mark_delete");
         delCb.addEventListener("change", () => {
-            const p = delCb.dataset.path;
             if (delCb.checked) {
-                renameDeleteSet.add(p);
+                renameDeleteSet.add(path);
                 tr.classList.add("marked-delete");
+                // 标记删除的文件不再参与批量重命名
+                renameSelectedSet.delete(path);
             } else {
-                renameDeleteSet.delete(p);
+                renameDeleteSet.delete(path);
                 tr.classList.remove("marked-delete");
             }
+            syncRenameSelectionUI();
         });
         tdDel.appendChild(delCb);
 
@@ -3906,6 +3963,82 @@ async function populateRename() {
     });
     // 列表重建后同步画廊当前选中图像的高亮
     syncRenameSelectionHighlight();
+    syncRenameSelectionUI();
+}
+
+// 同步多选状态：行高亮 + 标题行的作用范围提示
+// 未选中任何行时提示作用于全部，便于理解「自动重命名」按钮的范围
+function syncRenameSelectionUI() {
+    let selected = 0;
+    for (const [path, tr] of renameRows) {
+        const on = renameSelectedSet.has(path);
+        tr.classList.toggle("multi-selected", on);
+        if (on) selected++;
+    }
+    const info = document.getElementById("rename_select_info");
+    if (!info) return;
+    const total = renamePaths.filter(p => !renameDeleteSet.has(p)).length;
+    info.textContent = selected > 0
+        ? tf("file_ops.selected_count", { n: selected })
+        : tf("file_ops.scope_all", { n: total });
+}
+
+// LLM 自动重命名：对给定路径依次调用 LLM，把结果写入对应的文件名输入框
+// 结果仅填入输入框，仍需点击「应用」才会真正改名
+async function llmRenamePaths(paths) {
+    if (renameLlmRunning || !paths || paths.length === 0) return;
+    if (getSetting("llm_rename_enabled") === false) return;
+    renameLlmRunning = true;
+    const total = paths.length;
+    let ok = 0;
+    let failed = 0;
+    // 运行期间按钮显示进度并禁止重复触发
+    const runBtn = document.getElementById("btn_llm_rename");
+    const btnLabel = t("file_ops.llm_rename_btn");
+    if (runBtn) { runBtn.disabled = true; runBtn.textContent = `0/${total}`; }
+    try {
+        for (let i = 0; i < total; i++) {
+            const path = paths[i];
+            const tr = renameRows.get(path);
+            const input = tr ? tr.querySelector(".rename-name-input") : null;
+            if (runBtn) runBtn.textContent = `${i + 1}/${total}`;
+            try {
+                const name = await llm.renameByImage(path);
+                if (!name) throw new Error(t("file_ops.llm_rename_empty"));
+                if (input) {
+                    input.value = name;
+                    // 直接更新还原按钮状态（不派发 input 事件，避免触发自动补全弹窗）
+                    const restore = tr.querySelector(".rename-restore-btn");
+                    if (restore) restore.disabled = name === getStem(path);
+                }
+                ok++;
+            } catch (e) {
+                console.warn("LLM rename failed:", path, e);
+                failed++;
+            }
+        }
+    } finally {
+        renameLlmRunning = false;
+        if (runBtn) { runBtn.disabled = false; runBtn.textContent = btnLabel; }
+        showToast(failed > 0
+            ? tf("file_ops.llm_rename_done_failed", { ok, failed })
+            : tf("file_ops.llm_rename_done", { n: ok }),
+            failed > 0 ? "error" : "success");
+    }
+}
+
+// 为 base 取一个未被占用的文件名并记入 usedStems（base、base_1、base_2 …）
+// forceSuffix 为 true 时即使 base 本身可用也加序号（用于多个文件改成同名）
+function nextFreeStem(base, usedStems, forceSuffix = false) {
+    if (!forceSuffix && !usedStems.has(base)) {
+        usedStems.add(base);
+        return base;
+    }
+    let n = 1;
+    while (usedStems.has(`${base}_${n}`)) n++;
+    const name = `${base}_${n}`;
+    usedStems.add(name);
+    return name;
 }
 
 async function applyRename() {
@@ -3951,9 +4084,11 @@ async function applyRename() {
         return;
     }
 
-    const inputs = [...document.querySelectorAll("#df_rename tbody input[type='text']")]
-        .filter(inp => !renameDeleteSet.has(inp.dataset.path));
-    const newStems = inputs.map(inp => inp.value.trim());
+    // 按路径取输入框里的新名称（输入框为空时沿用原文件名）
+    const newStems = remainingPaths.map(p => {
+        const input = renameRows.get(p)?.querySelector(".rename-name-input");
+        return (input ? input.value : "").trim();
+    });
     const usedStems = new Set(remainingPaths.map(p => getStem(p)));
 
     const renamePairs = [];
@@ -3963,30 +4098,12 @@ async function applyRename() {
         if (newStem !== origStem) renamePairs.push({ origStem, newStem });
     }
 
-    // 处理重名
+    // 处理重名：多个文件改成同名时强制加序号，与现有文件重名时顺延到第一个可用序号
     const stemCount = {};
-    for (const p of renamePairs) stemCount[p.newStem] = (stemCount[p.newStem] || 0) + 1;
-
+    for (const { newStem } of renamePairs) stemCount[newStem] = (stemCount[newStem] || 0) + 1;
     const finalMap = {};
     for (const { origStem, newStem } of renamePairs) {
-        if (stemCount[newStem] > 1) {
-            let c = 1;
-            let candidate = `${newStem}_${c}`;
-            while (usedStems.has(candidate)) { c++; candidate = `${newStem}_${c}`; }
-            finalMap[origStem] = candidate;
-            usedStems.add(candidate);
-        } else {
-            if (usedStems.has(newStem)) {
-                let c = 1;
-                let candidate = `${newStem}_${c}`;
-                while (usedStems.has(candidate)) { c++; candidate = `${newStem}_${c}`; }
-                finalMap[origStem] = candidate;
-                usedStems.add(candidate);
-            } else {
-                finalMap[origStem] = newStem;
-                usedStems.add(newStem);
-            }
-        }
+        finalMap[origStem] = nextFreeStem(newStem, usedStems, stemCount[newStem] > 1);
     }
 
     const pathMap = {};
@@ -4033,7 +4150,7 @@ function initTopbar() {
         const captionExt = document.getElementById("tb_caption_file_ext").value.trim() || ".txt";
         const result = await app.dte.saveDataset(backup, captionExt, document.getElementById("cb_remove_newlines").checked);
         // 保存结果用 toast 提示，不再写入 tool-result（避免覆盖 LLM 工具输出）
-        showToast(t("topbar.save_done").replace("{saved}", String(result.saved)).replace("{total}", String(result.total)), "success");
+        showToast(tf("topbar.save_done", { saved: result.saved, total: result.total }), "success");
         document.getElementById("btn_append_result_to_caption").disabled = true;
         const overwriteBtn = document.getElementById("btn_overwrite_result_to_caption");
         if (overwriteBtn) overwriteBtn.disabled = true;
@@ -4405,6 +4522,8 @@ function initSettings() {
         buildLlmFunctions();
         // 保存后重建编辑区的 LLM 功能按钮，并应用模式按钮 / 翻译开关
         applyEditAreaSettings();
+        // 重命名提示词 / 开关可能变化，文件操作页正在显示时重建列表（含 LLM 列显隐）
+        refreshRenameIfVisible();
         // 字符统计倍率变化后立即刷新编辑框计数
         updateCaptionCharCount();
         // 坐标范围 / 坐标类型设置可能变化，重绘当前图像的边界框
@@ -4421,15 +4540,8 @@ function initSettings() {
         buildLlmFunctions();
         applyEditAreaSettings();
         updateCaptionCharCount();
-    });
-
-    document.getElementById("btn_clear_cache").addEventListener("click", async () => {
-        const count = await thumbs.clearThumbCache();
-        const el = document.getElementById("lbl_cache_status");
-        el.hidden = false;
-        el.textContent = count > 0
-            ? t("settings.cache_cleared").replace("{n}", String(count))
-            : t("settings.cache_empty");
+        // 恢复默认后 LLM 重命名开关回到启用状态，同步刷新文件操作页
+        refreshRenameIfVisible();
     });
 
     // 添加 LLM 配置：先回写所有卡片，再追加新配置并跳转过去
@@ -4626,12 +4738,9 @@ function createSizePresetTable() {
 // 布局：左侧为按功能分组的导航列表（点击跳转），右侧一次性显示全部分组内容。
 // 分组顺序：界面 / 数据集加载 / 画廊与缩略图 / 标注编辑与统计 / 边界框 / LLM 提示词 / LLM 调用历史 / 图像工具
 function buildSettingsGrid() {
-    const grid = document.getElementById("settings-grid");
+    const grid = document.getElementById("settings-detail");
     const nav = document.getElementById("settings-nav-list");
     if (!grid) return;
-    // 摘除清除缓存按钮容器（避免被 innerHTML 清空），画廊分组内再放回
-    const clearBox = document.getElementById("clear-cache-box");
-    if (clearBox) clearBox.remove();
     grid.innerHTML = "";
     if (nav) nav.innerHTML = "";
 
@@ -4662,7 +4771,7 @@ function buildSettingsGrid() {
         renderSettingsControl("num_cpu_worker"));
 
     // 画廊与缩略图分组（含清除缓存按钮）
-    addSection("gallery", "settings.gallery_group", ...buildGallerySection(clearBox));
+    addSection("gallery", "settings.gallery_group", ...buildGallerySection());
 
     // 标注编辑与统计：标签分隔符、字符统计、编辑区按钮与保存后行为
     addSection("tag_punct", "settings.tag_punct_group", ...buildTagPunctGroup());
@@ -4677,8 +4786,12 @@ function buildSettingsGrid() {
     const precInput = document.getElementById("setting_bbox_json_decimal_places");
     if (precInput) precInput.disabled = settings.current.bbox_coordinate_range === "0~1000";
 
-    // 反推 / 翻译提示词（翻译开关紧邻翻译提示词块）
-    addSection("llm_prompt", "settings.llm_prompt_group", ...buildLlmPromptGroup());
+    // 反推 / 翻译 / 重命名提示词：各自独立分组，左侧导航可分别跳转
+    addSection("llm_reverse", "settings.llm_prompt_reverse_group", buildPromptBlock("reverse"));
+    addSection("llm_translate", "settings.llm_prompt_translate_group",
+        ...buildLlmTogglePromptGroup("translate_enabled", "translate"));
+    addSection("llm_rename", "settings.llm_prompt_rename_group",
+        ...buildLlmTogglePromptGroup("llm_rename_enabled", "rename"));
 
     // LLM 调用历史（保留条数 + 清除历史）
     addSection("llm_history", "settings.llm_history_group", ...buildLlmHistoryGroup());
@@ -4686,9 +4799,6 @@ function buildSettingsGrid() {
     // 图像工具：分辨率调整窗口的常用尺寸预设（优先级不高，放在最后）
     addSection("image_tool", "settings.image_tool_group",
         renderSettingsControl("image_tool_common_sizes"));
-
-    // 兜底：画廊分组未放入时仍显示清除缓存按钮
-    if (clearBox && !clearBox.parentNode) grid.appendChild(clearBox);
 
     // 默认高亮第一个分组
     if (nav && nav.firstElementChild) nav.firstElementChild.classList.add("selected");
@@ -4774,10 +4884,9 @@ function readPromptBlock(kind) {
     item.config = block.querySelector(".lp-config").value;
 }
 
-// 读取两种类型的提示词编辑块（保存设置时调用）
+// 读取所有类型的提示词编辑块（保存设置时调用）
 function readAllPrompts() {
-    readPromptBlock("reverse");
-    readPromptBlock("translate");
+    for (const kind of Object.keys(PROMPT_KINDS)) readPromptBlock(kind);
 }
 
 // 生成不重复的提示词名称（重复时追加序号）
@@ -4797,12 +4906,19 @@ function rerenderPromptBlock(kind) {
     if (old) old.replaceWith(buildPromptBlock(kind));
 }
 
+// 提示词类型 -> 设置界面的标题 / 占位提示 / 配置项文案（i18n 键）
+const PROMPT_LABEL_KEYS = {
+    reverse: { title: "settings.llm_reverse_prompt", hint: "settings.llm_reverse_prompt_hint", config: "settings.llm_reverse_config" },
+    translate: { title: "settings.llm_translate_prompt", hint: "settings.llm_translate_prompt_hint", config: "settings.llm_translate_config" },
+    rename: { title: "settings.llm_rename_prompt", hint: "settings.llm_rename_prompt_hint", config: "settings.llm_rename_config" },
+};
+
 // 构建单个提示词编辑块：切换下拉 + 新建 / 复制 / 删除 + 名称 / 提示词 / 使用的配置
 function buildPromptBlock(kind) {
     const meta = PROMPT_KINDS[kind];
+    const keys = PROMPT_LABEL_KEYS[kind] || PROMPT_LABEL_KEYS.reverse;
     const list = ensurePromptList(kind);
     const cur = list.find(p => p.name === getSetting(meta.activeKey)) || list[0];
-    const isReverse = kind === "reverse";
 
     const block = document.createElement("div");
     block.className = "llm-prompt-block";
@@ -4825,7 +4941,7 @@ function buildPromptBlock(kind) {
 
     select.id = `lp-select-${kind}`;
     const field = makeLabeledField(
-        t(isReverse ? "settings.llm_reverse_prompt" : "settings.llm_translate_prompt"),
+        t(keys.title),
         select,
         "llm-name-field"
     );
@@ -4888,7 +5004,7 @@ function buildPromptBlock(kind) {
     block.appendChild(makeLabeledField(t("settings.prompt_name"), nameInput));
 
     // 提示词内容
-    const hintKey = isReverse ? "settings.llm_reverse_prompt_hint" : "settings.llm_translate_prompt_hint";
+    const hintKey = keys.hint;
     const promptField = makeAreaField(t("settings.prompt_content"), "lp-text", cur.prompt, 4);
     const area = promptField.querySelector("textarea");
     area.placeholder = t(hintKey);
@@ -4899,23 +5015,23 @@ function buildPromptBlock(kind) {
     const cfgSelect = document.createElement("select");
     cfgSelect.className = "lp-config";
     fillConfigSelect(cfgSelect, cur.config);
-    block.appendChild(makeLabeledField(
-        t(isReverse ? "settings.llm_reverse_config" : "settings.llm_translate_config"), cfgSelect));
+    block.appendChild(makeLabeledField(t(keys.config), cfgSelect));
     return block;
 }
 
-// LLM 提示词分组（每种类型均可保存多份并切换当前使用的一份）
-// 顺序：反推提示词 → 翻译开关 → 翻译提示词，避免翻译开关被误认为控制反推
-// 直接返回节点数组，由 .settings-section 自身的 flex/gap 负责间距，不再多包一层容器
-function buildLlmPromptGroup() {
-    // 翻译功能总开关：关闭后选中文本不再显示"译"按钮，翻译提示词也随之不生效
-    const translateRow = renderSettingsRow("translate_enabled");
-    const translateBlock = buildPromptBlock("translate");
-    const cb = translateRow.querySelector("input");
-    const syncDisabled = () => translateBlock.classList.toggle("disabled", !cb.checked);
+// 反推 / 翻译 / 重命名 的提示词分别独立成分组，便于在左侧导航直接跳转
+// 每种类型均可保存多份提示词并切换当前使用的一份
+// 返回节点数组，由 .settings-section 自身的 flex/gap 负责间距
+
+// 功能开关 + 对应提示词块：关闭开关时提示词块淡显
+function buildLlmTogglePromptGroup(rowKey, kind) {
+    const row = renderSettingsRow(rowKey);
+    const block = buildPromptBlock(kind);
+    const cb = row.querySelector("input");
+    const syncDisabled = () => block.classList.toggle("disabled", !cb.checked);
     cb.addEventListener("change", syncDisabled);
     syncDisabled();
-    return [buildPromptBlock("reverse"), translateRow, translateBlock];
+    return [row, block];
 }
 
 // LLM 调用历史分组：保留条数设置 + 清除历史按钮
@@ -5154,11 +5270,33 @@ function renderSettingsRow(name) {
     return row;
 }
 
-// 画廊与缩略图设置项：启动清缓存与清除按钮同行，下方为画廊分辨率设置
+// 清除缩略图缓存：按钮与结果文本同行（重建设置页时随之重建，无需保留 DOM 节点）
+function createClearCacheBox() {
+    const box = document.createElement("span");
+    box.className = "cache-box";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn";
+    btn.textContent = t("settings.clear_cache");
+    const status = document.createElement("span");
+    status.className = "cache-status";
+    status.hidden = true;
+    btn.addEventListener("click", async () => {
+        const count = await thumbs.clearThumbCache();
+        status.hidden = false;
+        status.textContent = count > 0
+            ? tf("settings.cache_cleared", { n: count })
+            : t("settings.cache_empty");
+    });
+    box.append(btn, status);
+    return box;
+}
+
+// 画廊与缩略图设置项：清理临时目录与清除缓存按钮同行，下方为画廊分辨率设置
 // 返回节点数组，由 buildSettingsGrid 放入对应分组（标题由分组统一生成）
-function buildGallerySection(clearBox) {
+function buildGallerySection() {
     const row = renderSettingsRow("cleanup_tmpdir");
-    if (clearBox) row.appendChild(clearBox);
+    row.appendChild(createClearCacheBox());
     return [
         row,
         renderSettingsField("max_resolution"),
@@ -5914,7 +6052,7 @@ async function queryModels(card, btn, input, menu, updateDropBtnVisibility) {
         renderModelMenu(menu, input, ids);
         openModelMenu(menu);
     } catch (e) {
-        showToast(t("settings.query_models_failed").replace("{msg}", e?.message || String(e)), "error");
+        showToast(tf("settings.query_models_failed", { msg: e?.message || String(e) }), "error");
     } finally {
         btn.disabled = false;
         btn.textContent = oldText;
@@ -6021,7 +6159,7 @@ function makeCardBtn(labelText, cls, onClick) {
 async function confirmDelete(titleKey, msgKey, name) {
     const key = await showConfirmDialog(
         t(titleKey),
-        t(msgKey).replace("{name}", name || ""),
+        tf(msgKey, { name: name || "" }),
         [
             { key: "delete", label: t("common.delete"), cls: "danger" },
             { key: "cancel", label: t("common.cancel"), cls: "primary" },

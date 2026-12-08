@@ -309,11 +309,17 @@ export async function removeFolder(hash) {
 /**
  * 读取某目录的缓存并载入内存。
  * vectors 是扁平 Float32Array（count × dim），比"一堆小数组"对后续点积更友好。
+ * @param {string} hash 目录路径的 FNV-1a 缓存名
+ * @param {{vectors?:boolean}} opts vectors=false 时只读清单、不碰 .vec。
+ *        相似图查找的语义分组把点积交给后端了，前端只需要行号，不需要向量本体 ——
+ *        一万张的 .vec 有 30MB，白读一遍纯属浪费。
  * @returns {Promise<{dir, dim, count, items, vectors:Float32Array, stale?:boolean, broken?:boolean}|null>}
  */
-export async function loadFolder(hash) {
+export async function loadFolder(hash, opts = {}) {
     const man = await readJson(manifestPath(hash));
     if (!man) return null;
+    // 调用方要靠它把向量指回自己那份 .vec（后端分组时只收 hash + 行号）
+    man.hash = hash;
     const budget = folderBudget(man);
     if (!manifestFresh(man)) {
         return { ...man, budget, vectors: new Float32Array(0), count: 0, stale: true };
@@ -321,15 +327,203 @@ export async function loadFolder(hash) {
     const items = man.items || [];
     const dim = man.dim || 0;
     if (!items.length || !dim) return { ...man, budget, vectors: new Float32Array(0), count: 0 };
-    const buf = await readBinaryFile(vectorPath(hash));
-    if (!buf || buf.byteLength < items.length * dim * 2) {
-        return { ...man, budget, vectors: new Float32Array(0), count: 0, broken: true };
+    if (opts.vectors === false) {
+        return { ...man, budget, dim, count: items.length, vectors: new Float32Array(0) };
     }
-    return { ...man, budget, dim, count: items.length, vectors: unpackFlat(buf, items.length, dim) };
+    const vectors = await readVectors(hash, items, dim);
+    if (!vectors) return { ...man, budget, vectors: new Float32Array(0), count: 0, broken: true };
+    return { ...man, budget, dim, count: items.length, vectors };
 }
 
 // 编码过程中的异常只写控制台，不打断整批
 const pushLogSafe = (msg) => console.log("[semcache]", msg);
+
+/**
+ * 并发取一批文件的状态。每张是一次 IPC 往返，逐个 await 时大目录会卡几十秒。
+ * @param {string[]} paths
+ * @param {{onProgress?:Function, phase?:string, step?:number}} opts
+ * @returns {Promise<{items:Array<{path:string,size:number,mtime:number}>, failed:number}>}
+ */
+async function statFiles(paths, opts = {}) {
+    const { onProgress, phase = "stat", step = 50 } = opts;
+    let failed = 0;
+    let done = 0;
+    const rows = await mapLimit(paths, STAT_CONCURRENCY, async (path) => {
+        const st = await getStats(path);
+        if (!st) failed++;
+        if (onProgress && (++done % step === 0)) onProgress({ phase, done, total: paths.length });
+        return st ? { path, size: st.size, mtime: st.modified } : null;
+    });
+    return { items: rows.filter(Boolean), failed };
+}
+
+/**
+ * 分批编码一组图片，scanFolder 与 addImagesToCache 共用。
+ *
+ * 预处理（读图、缩放、JPEG、base64）是 CPU/IO，推理在 GPU：先把下一批的预处理排上，
+ * 再 await 当前批推理，两边重叠跑。整批预处理失败（坏图）时逐张补一次。
+ *
+ * @param {Array<{path:string,size:number,mtime:number}>} list
+ * @param {{budget:number, oldDim?:number, onProgress?:Function}} opts
+ * @returns {Promise<{items:Array, vecs:Float32Array[], failed:number}>} items 与 vecs 一一对应
+ */
+async function encodeImageList(list, opts) {
+    const { budget, oldDim = 0, onProgress } = opts;
+    const items = [];
+    const vecs = [];
+    let failed = 0;
+    let done = 0;
+    if (!list.length) return { items, vecs, failed };
+
+    const BATCH = BATCH_MAX;
+    let pending = prepareImageItems(list.slice(0, BATCH).map((x) => x.path), budget);
+    for (let i = 0; i < list.length; i += BATCH) {
+        const chunk = list.slice(i, i + BATCH);
+        let prepared = null;
+        try {
+            prepared = await pending;
+        } catch (e) {
+            pushLogSafe("预处理失败：" + (e && e.message));
+        }
+
+        // 立刻启动下一批预处理，让它在本次推理期间进行
+        const next = list.slice(i + BATCH, i + 2 * BATCH);
+        pending = next.length ? prepareImageItems(next.map((x) => x.path), budget).catch(() => null) : null;
+
+        let vs = null;
+        if (prepared) {
+            try {
+                vs = await embedPrepared(prepared);
+            } catch (e) {
+                pushLogSafe("整批推理失败：" + (e && e.message));
+            }
+        }
+        if (!vs) {
+            // 只有预处理整批失败才会走到这里（推理内部已二分容错），逐张补一次
+            vs = [];
+            for (const x of chunk) {
+                try {
+                    vs.push((await embedImageBatch([x.path]))[0]);
+                } catch (e2) {
+                    vs.push(null);
+                }
+            }
+        }
+
+        for (let k = 0; k < chunk.length; k++) {
+            const v = vs[k];
+            done++;
+            if (!v || !v.length) failed++;                 // 坏图/被后端拒绝：跳过但记账
+            else if (oldDim && v.length !== oldDim) { /* 维度不符（换过模型但没清缓存），丢弃 */ }
+            else {
+                items.push(chunk[k]);
+                vecs.push(v);
+            }
+            if (onProgress) onProgress({ phase: "encode", done, total: list.length, path: chunk[k].path });
+        }
+    }
+    return { items, vecs, failed };
+}
+
+/**
+ * 读某个目录的图像向量；文件缺失或长度不足时返回 null（由调用方决定重编还是丢弃）。
+ * @returns {Promise<Float32Array|null>}
+ */
+async function readVectors(hash, items, dim) {
+    if (!items.length || !dim) return null;
+    const buf = await readBinaryFile(vectorPath(hash));
+    if (!buf || buf.byteLength < items.length * dim * 2) return null;
+    return unpackFlat(buf, items.length, dim);
+}
+
+/**
+ * 把一批指定图片补进某个目录的缓存，只编码清单里缺的那几张，不遍历目录。
+ *
+ * 给「相似图查找的语义模式」用：它的扫描范围往往只是某个大目录的一部分，
+ * 为了补几张图去 scanFolder 整棵目录既慢、又可能为子目录再建一份重复缓存。
+ * 这里只动同一个 d_<hash>.json/.vec，已有条目的向量原样保留。
+ *
+ * @param {string} dir 缓存所属目录（必须是该文件的祖先目录）
+ * @param {string[]} paths 要确保有向量的图片路径
+ * @param {{budget?:number, onProgress?:Function}} opts
+ * @returns {Promise<{hash:string, encoded:number, total:number, failed:number}>}
+ */
+export async function addImagesToCache(dir, paths, opts = {}) {
+    const { onProgress } = opts;
+    const d = norm(dir);
+    const hash = hashPath(d);
+    const prevMan = await readJson(manifestPath(hash));
+    // 目标预算：显式传入优先，否则沿用该目录已有档位（与 scanFolder 一致）
+    const budget = Number(opts.budget) || folderBudget(prevMan);
+    // 版本/预算不符时旧向量不可用，当作空清单重建（旧文件仍在，随后被覆盖）
+    const fresh = manifestFresh(prevMan) && folderBudget(prevMan) === budget;
+    const oldItems = fresh && Array.isArray(prevMan.items) ? prevMan.items : [];
+    const oldDim = (fresh && prevMan.dim) || 0;
+
+    const have = new Set(oldItems.map((it) => String(it.path).toLowerCase()));
+
+    const todo = [];
+    const seen = new Set();
+    for (const p of paths || []) {
+        const k = String(p).toLowerCase();
+        if (!k || seen.has(k)) continue;
+        seen.add(k);
+        if (!have.has(k)) todo.push(p);
+    }
+    if (!todo.length) return { hash, encoded: 0, total: oldItems.length, failed: 0 };
+
+    // 取状态：清单要记 size/mtime，下次 scanFolder 才能判断"没变过"
+    const stat = await statFiles(todo, { onProgress, phase: "stat", step: 25 });
+    let failed = stat.failed;
+    const add = stat.items;
+    if (!add.length) return { hash, encoded: 0, total: oldItems.length, failed };
+
+    // 旧向量：新增项要接在后面，必须先把旧文件读出来
+    const oldFlat = await readVectors(hash, oldItems, oldDim);
+    if (oldItems.length && oldDim && !oldFlat) {
+        pushLogSafe("向量文件不可用，改为只写本次新增：" + d);
+    }
+
+    const enc = await encodeImageList(add, { budget, oldDim, onProgress });
+    failed += enc.failed;
+    const newItems = enc.items;
+    const newVecs = enc.vecs;
+
+    // 合并：旧条目在前（保持原顺序，.vec 里的行号才对得上），新增在后
+    const dim = oldDim || (newVecs[0] ? newVecs[0].length : 0);
+    const items = [];
+    const flat = new Float32Array((oldItems.length + newItems.length) * dim);
+    let off = 0;
+    if (oldFlat) {
+        for (let i = 0; i < oldItems.length; i++) {
+            const it = oldItems[i];
+            flat.set(oldFlat.subarray(i * dim, (i + 1) * dim), off);
+            items.push({ path: it.path, size: it.size, mtime: it.mtime, idx: items.length });
+            off += dim;
+        }
+    }
+    // 旧向量文件读不出来时旧清单也一并丢掉：宁可让上层下一轮重编，也别留下错位的向量
+    for (let i = 0; i < newItems.length; i++) {
+        flat.set(newVecs[i], off);
+        off += dim;
+        items.push({ path: newItems[i].path, size: newItems[i].size, mtime: newItems[i].mtime, idx: items.length });
+    }
+
+    if (items.length && dim) {
+        await writeVectorsAtomic(hash, packVectors(flat.subarray(0, off)));
+    } else {
+        await removeFile(vectorPath(hash));
+    }
+    await writeJson(manifestPath(hash), {
+        version: preprocVersion(budget),
+        budget,
+        dim: items.length ? dim : 0,
+        dir: d,
+        updated: Date.now(),
+        items,
+    });
+    return { hash, encoded: newItems.length, total: items.length, failed };
+}
 
 // ---------------------------------------------------------------- 扫描与编码
 
@@ -364,21 +558,10 @@ export async function scanFolder(dir, opts = {}) {
 
     // 2) 取文件状态。必须并发：每个 getStats 都是一轮 IPC 往返，
     //    逐个 await 时 1 万张要十几秒，而这段时间 GPU 完全空闲。
-    let failed = 0;
-    let statDone = 0;
-    const stats = await mapLimit(files, STAT_CONCURRENCY, async (path) => {
-        const st = await getStats(path);
-        if (!st) failed++;
-        if (onProgress && (++statDone % 50 === 0)) {
-            onProgress({ phase: "scan", done: statDone, total: files.length });
-        }
-        return st;
-    });
+    const scan = await statFiles(files, { onProgress, phase: "scan" });
+    let failed = scan.failed;
     const onDisk = new Map();
-    for (let i = 0; i < files.length; i++) {
-        const st = stats[i];
-        if (st) onDisk.set(files[i].toLowerCase(), { path: files[i], size: st.size, mtime: st.modified, used: false });
-    }
+    for (const f of scan.items) onDisk.set(f.path.toLowerCase(), { ...f, used: false });
     const tScanned = performance.now();
 
     // 3) 以旧清单为序比对：保留项必须维持原顺序，否则 .vec 里的序号会整体错位。
@@ -410,13 +593,7 @@ export async function scanFolder(dir, opts = {}) {
     }
 
     // 5) 载入旧向量：只在确实需要保留时才 unpack
-    let oldFlat = null;
-    if (keepIdx.length && oldDim) {
-        const buf = await readBinaryFile(vectorPath(hash));
-        if (buf && buf.byteLength >= oldItems.length * oldDim * 2) {
-            oldFlat = unpackFlat(buf, oldItems.length, oldDim);
-        }
-    }
+    const oldFlat = await readVectors(hash, oldItems, oldDim);
     if (keepIdx.length && !oldFlat) {
         // 向量文件缺失/损坏：想保留的也只能重编（keepIdx 清空后追加写自然不成立，会走全量写）
         pushLogSafe("向量文件不可用，改为全量重编：" + d);
@@ -427,61 +604,11 @@ export async function scanFolder(dir, opts = {}) {
         keepIdx.length = 0;
     }
 
-    // 6) 编码：预处理（CPU/IO）与推理（GPU）流水线化。
-    //    先把下一批的预处理排上，再 await 当前批的推理，两边重叠跑。
-    const BATCH = BATCH_MAX;
-    let done = 0;
-    const newItems = [];
-    const newVecs = [];
-    let pending = todo.length ? prepareImageItems(todo.slice(0, BATCH).map((x) => x.path), budget) : null;
-
-    for (let i = 0; i < todo.length; i += BATCH) {
-        const chunk = todo.slice(i, i + BATCH);
-        let items = null;
-        try {
-            items = await pending;
-        } catch (e) {
-            pushLogSafe("预处理失败：" + (e && e.message));
-        }
-
-        // 立刻启动下一批预处理，让它在本次推理期间进行
-        const nextChunk = todo.slice(i + BATCH, i + 2 * BATCH);
-        pending = nextChunk.length
-            ? prepareImageItems(nextChunk.map((x) => x.path), budget).catch(() => null)
-            : null;
-
-        let vecs = null;
-        if (items) {
-            try {
-                vecs = await embedPrepared(items);
-            } catch (e) {
-                pushLogSafe("整批推理失败：" + (e && e.message));
-            }
-        }
-
-        if (!vecs) {
-            // 只有预处理整批失败才会走到这里（推理内部已二分容错），逐张补一次
-            vecs = [];
-            for (const item of chunk) {
-                try {
-                    const one = await embedImageBatch([item.path]);
-                    vecs.push(one[0]);
-                } catch (e2) {
-                    vecs.push(null);
-                }
-            }
-        }
-
-        for (let k = 0; k < chunk.length; k++) {
-            const v = vecs[k];
-            if (!v || !v.length) { failed++; continue; }   // 坏图/被后端拒绝：跳过但记账
-            if (oldDim && v.length !== oldDim) continue;   // 维度不符（换过模型但没清缓存），丢弃
-            newItems.push({ path: chunk[k].path, size: chunk[k].size, mtime: chunk[k].mtime, idx: 0 });
-            newVecs.push(v);
-            done++;
-            if (onProgress) onProgress({ phase: "encode", done, total: todo.length, path: chunk[k].path });
-        }
-    }
+    // 6) 编码：预处理（CPU/IO）与推理（GPU）流水线化
+    const enc = await encodeImageList(todo, { budget, oldDim, onProgress });
+    failed += enc.failed;
+    const newItems = enc.items;
+    const newVecs = enc.vecs;
     const tEncoded = performance.now();
 
     // 7) 合并：保留项在前、新增项在后（顺序本身没有业务含义，只为写入稳定）

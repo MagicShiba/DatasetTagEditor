@@ -28,3 +28,7 @@ uint64_t nowMs();
 
 // 当前可执行文件所在目录（不带末尾分隔符）
 std::wstring exeDir();
+
+// CPU 是否支持 AVX2 + FMA + F16C。整个程序按 /arch:AVX2 编译，
+// 不支持时必须在启动阶段就明确报错，否则会以"非法指令"的方式直接崩掉。
+bool cpuHasAvx2();

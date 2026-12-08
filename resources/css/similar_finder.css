@@ -224,6 +224,10 @@
 
 /* ---------------- 相似度判定 ---------------- */
 
+/* 查找方式：复用右上角显示方式的分段按钮，只是按钮文字更长，内边距收紧一点 */
+.sf-engine.sf-view-toggle { flex: 1 1 auto; }
+.sf-engine.sf-view-toggle .btn { flex: 1 1 0; padding: 3px 6px; font-size: 12px; }
+
 .sf-select {
     width: 100%;
     padding: 5px 6px;
@@ -250,7 +254,7 @@
 .sf-th-list { display: flex; flex-direction: column; gap: 4px; margin: 7px 0 3px; }
 .sf-th-row {
     display: grid;
-    grid-template-columns: auto minmax(48px, 1fr) 40px;
+    grid-template-columns: auto minmax(48px, 1fr) 48px;
     grid-template-areas:
         "head range num"
         "desc desc desc";
@@ -452,6 +456,13 @@
     background: var(--accent-soft);
     color: var(--accent);
     border-color: rgba(13, 110, 253, 0.4);
+}
+
+/* 语义相似：用第二种强调色，和"哈希一致"区分开 */
+.sf-badge.semantic {
+    background: rgba(120, 80, 220, 0.16);
+    color: #a98cf0;
+    border-color: rgba(120, 80, 220, 0.45);
 }
 
 .sf-group-meta {

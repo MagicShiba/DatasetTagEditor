@@ -92,6 +92,13 @@ export function t(key) {
     return key;
 }
 
+// 带占位符的翻译：tf("file_ops.selected_count", { n: 3 })
+// 模板中的 {name} 按参数替换，未提供对应参数时原样保留
+export function tf(key, params) {
+    return t(key).replace(/\{(\w+)\}/g, (m, name) =>
+        params && name in params ? String(params[name]) : m);
+}
+
 // 设置语言：auto 会被解析为实际语言
 export function setLang(lang) {
     _lang = resolveLang(lang);
