@@ -18,6 +18,8 @@ import { getSetting } from "./config.js";
 import { formatJsonPretty } from "./utils.js";
 import { bindAutocomplete, wasAcHiddenByEscape } from "./autocomplete.js";
 import { getActiveCropRect } from "./cropPreview.js";
+import { getPreviewImageRect } from "./imagePreview.js";
+import { previewPixelRatio } from "./previewCanvas.js";
 
 let canvas = null;
 // 画布左上角相对绘制区域原点的偏移（放大时画布只覆盖可视部分）
@@ -259,7 +261,7 @@ function draw() {
     // 图像尚未加载完成时（切换图像的加载窗口）不绘制：
     // 此时 imgRect 仍是上一张图像的尺寸，按它绘制会导致框与图像内容错位
     if (!img.complete) { clearCanvas(); return; }
-    const imgRect = img.getBoundingClientRect();
+    const imgRect = getPreviewImageRect();
     const prevRect = preview.getBoundingClientRect();
     if (imgRect.width <= 0 || imgRect.height <= 0) { clearCanvas(); return; }
     const area = getDrawArea();
@@ -273,7 +275,6 @@ function draw() {
     const padTop = parseFloat(cs.paddingTop) || 0;
     const padRight = parseFloat(cs.paddingRight) || 0;
     const padBottom = parseFloat(cs.paddingBottom) || 0;
-    const dpr = window.devicePixelRatio || 1;
     // 防止 preview 容器滚动导致画布与图像错位（中键拖拽后可能产生 scrollTop）
     preview.scrollTop = 0;
     preview.scrollLeft = 0;
@@ -290,14 +291,15 @@ function draw() {
     const visR = Math.min(boxW, areaX + w), visB = Math.min(boxH, areaY + h);
     if (visR <= visL || visB <= visT) { clearCanvas(); return; }
     const visW = visR - visL, visH = visB - visT;
+    const ratio = previewPixelRatio(visW, visH);
 
     canvas.style.display = "block";
     canvas.style.left = visL + "px";
     canvas.style.top = visT + "px";
     canvas.style.width = visW + "px";
     canvas.style.height = visH + "px";
-    const bw = Math.max(1, Math.round(visW * dpr));
-    const bh = Math.max(1, Math.round(visH * dpr));
+    const bw = Math.max(1, Math.floor(visW * ratio));
+    const bh = Math.max(1, Math.floor(visH * ratio));
     if (canvas.width !== bw) canvas.width = bw;
     if (canvas.height !== bh) canvas.height = bh;
     // 画布左上角相对绘制区域原点的偏移，指针坐标换算时补上
@@ -305,7 +307,8 @@ function draw() {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     // 平移画布坐标系，使按「绘制区域局部坐标」绘制的内容落到可视区域上
-    ctx.setTransform(dpr, 0, 0, dpr, -canvasShift.x * dpr, -canvasShift.y * dpr);
+    const sx = bw / visW, sy = bh / visH;
+    ctx.setTransform(sx, 0, 0, sy, -canvasShift.x * sx, -canvasShift.y * sy);
     for (let i = 0; i < boxes.length; i++) {
         if (i === selected) continue;
         drawBox(i, w, h);
@@ -376,7 +379,7 @@ function getDrawArea() {
     if (crop && crop.width > 0 && crop.height > 0) {
         return { x: crop.left, y: crop.top, w: crop.width, h: crop.height };
     }
-    const r = img.getBoundingClientRect();
+    const r = getPreviewImageRect();
     return { x: 0, y: 0, w: r.width, h: r.height };
 }
 

@@ -212,12 +212,15 @@ input[type="number"].crop-res-input {
   overflow: hidden;
 }
 
-.image-preview img {
-  max-width: 100%;
-  max-height: 100%;
-  object-fit: contain;
+.preview-canvas {
+  position: absolute;
+  z-index: 1;
   user-select: none;
   cursor: grab;
+}
+
+.image-preview.dragging-image .preview-canvas {
+  cursor: grabbing;
 }
 
 /* 原图预览左右切换区域：左右各四分之一的竖条，默认隐藏，悬停显示，不干扰图像 */
@@ -3714,8 +3717,11 @@ body.win-focused .app-window-close:hover {
   display: block;
   cursor: default;
 }
-.image-tool-preview.is-crop .image-tool-canvas {
-  cursor: crosshair;
+.image-tool-preview.has-image .image-tool-canvas {
+  cursor: grab;
+}
+.image-tool-preview.is-panning .image-tool-canvas {
+  cursor: grabbing;
 }
 /* 裁剪框绘制在独立浮层：线宽与手柄按 CSS 像素固定，缩放预览时不跟着放大 */
 .image-tool-overlay {
@@ -3880,12 +3886,16 @@ body.win-focused .app-window-close:hover {
 }
 .it-times {
   flex: none;
+  width: 14px;
+  text-align: center;
   color: var(--text-dim);
 }
 .it-number {
   position: relative;
   flex: 1 1 0;
   min-width: 0;
+  height: 26px;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   background: var(--bg-input);
@@ -3902,6 +3912,7 @@ body.win-focused .app-window-close:hover {
   min-width: 0;
   width: 100%;
   height: 100%;
+  box-sizing: border-box;
   padding: 0 4px;
   border: none;
   outline: none;
@@ -3922,12 +3933,22 @@ body.win-focused .app-window-close:hover {
   align-self: stretch;
   border-left: 1px solid var(--border);
 }
+.it-number-preset-spacer {
+  flex: none;
+  width: 20px;
+  align-self: stretch;
+  border-left: 1px solid var(--border);
+}
 .it-number-preset-wrap::after {
-  content: "";
-  padding: 0 3px;
   content: "▼";
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   opacity: 0.9;
   pointer-events: none;
+  font-size: 9px;
 }
 .it-number-preset {
   position: absolute;

@@ -19,6 +19,7 @@ import { setupPopup, showPopup, hidePopup, focusPopup } from "./popup.js";
 import { initPopups } from "./popups.js";
 import { applyTheme, applyThemeFromSettings, normalizeHexColor, ACCENT_DEFAULT, ACCENT_PRESETS } from "./theme.js";
 import { initImageTool, openImageTool, renderCommonSizes } from "./imageTool.js";
+import { initPreviewZoom as initViewportPreview, resetPreviewZoom } from "./imagePreview.js";
 
 // ================================================================
 // 0. 外观主题（设置页即时预览，主题应用逻辑见 theme.js）
@@ -337,104 +338,11 @@ async function updateReadmeBtnVisibility() {
     btn.hidden = !visible;
 }
 
-// 预览图像缩放：滚轮向上放大、向下缩小，范围为 1 ~ 20 倍，缩放以鼠标位置为锚点；支持左键拖动平移
-let previewZoom = 1;
-let previewPan = { x: 0, y: 0 };   // 图像中心的像素偏移（平移量）
-let previewDragging = false;
-let previewDragStart = { x: 0, y: 0, panX: 0, panY: 0 };
-
-// 放大上限：显示尺寸（未缩放布局尺寸 × zoom）不超过该像素数。
-// 避免放大出超大图层导致显存暴涨、画面卡住
-const PREVIEW_MAX_LAYER_PX = 8192;
-
-function previewMaxZoom() {
-    const img = document.getElementById("preview_img");
-    if (!img || !img.naturalWidth) return 20;
-    // clientWidth/Height 为 transform 之前的布局尺寸（max-width/height:100% 适配后的尺寸）
-    const base = Math.max(img.clientWidth || 0, img.clientHeight || 0);
-    if (base <= 0) return 20;
-    return Math.min(20, Math.max(1, PREVIEW_MAX_LAYER_PX / base));
-}
-
-function applyPreviewTransform() {
-    const img = document.getElementById("preview_img");
-    if (img) img.style.transform = `translate(${previewPan.x}px, ${previewPan.y}px) scale(${previewZoom})`;
-    // 防止中键拖拽后 preview 容器产生滚动偏移（overflow:hidden 时 scrollTop 仍可被浏览器自动设置），导致画布与图像错位
-    const box = document.getElementById("image_preview");
-    if (box) { box.scrollTop = 0; box.scrollLeft = 0; }
-}
-
-function resetPreviewZoom() {
-    previewZoom = 1;
-    previewPan = { x: 0, y: 0 };
-    previewDragging = false;
-    const img = document.getElementById("preview_img");
-    if (img) {
-        img.style.transform = "";
-        img.style.cursor = "";
-    }
-    const box = document.getElementById("image_preview");
-    if (box) {
-        box.classList.remove("dragging-image");
-        box.scrollTop = 0;
-        box.scrollLeft = 0;
-    }
-}
-
+// 主图与叠加层共用逻辑坐标，缩放和平移只重绘视口。
 function initPreviewZoom() {
-    const box = document.getElementById("image_preview");
-    const img = document.getElementById("preview_img");
-    if (!box || !img) return;
-
-    // 滚轮缩放：保持鼠标位置下的图像点不动
-    box.addEventListener("wheel", (e) => {
-        if (!img.src) return;
-        e.preventDefault();
-        const rect = box.getBoundingClientRect();
-        const mx = e.clientX - rect.left;   // 鼠标在容器内的坐标
-        const my = e.clientY - rect.top;
-        const Cx = rect.width / 2;          // 图像中心（transform-origin 为默认 center）
-        const Cy = rect.height / 2;
-        const factor = e.deltaY < 0 ? 1.1 : 1 / 1.1;
-        const newZoom = Math.min(previewMaxZoom(), Math.max(1, previewZoom * factor));
-        if (newZoom === previewZoom) return;
-        // 锚点公式：新平移量 = 鼠标位置 - 缩放后的(鼠标相对图像中心)距离
-        previewPan.x = (mx - Cx) - (mx - Cx - previewPan.x) * (newZoom / previewZoom);
-        previewPan.y = (my - Cy) - (my - Cy - previewPan.y) * (newZoom / previewZoom);
-        previewZoom = newZoom;
-        applyPreviewTransform();
-        // 缩放后重绘边界框画布，使其与图像实际显示区域对齐
+    initViewportPreview(() => {
         updateBboxes();
         updateCropPreview();
-    }, { passive: false });
-
-    // 左键或中键拖动平移图像（图像或边界框画布空白处按下均可；左键点击命中边界框时由画布交互接管）
-    box.addEventListener("mousedown", (e) => {
-        if (e.button !== 0 && e.button !== 1) return;
-        previewDragging = true;
-        previewDragStart = { x: e.clientX, y: e.clientY, panX: previewPan.x, panY: previewPan.y };
-        // 标记图像平移中：bbox 画布据此跳过自身的交互与光标更新
-        box.classList.add("dragging-image");
-        img.style.cursor = "grabbing";
-        const canvas = box.querySelector(".bbox-canvas");
-        if (canvas) canvas.style.cursor = "grabbing";
-        e.preventDefault();
-    });
-    window.addEventListener("mousemove", (e) => {
-        if (!previewDragging) return;
-        previewPan.x = previewDragStart.panX + (e.clientX - previewDragStart.x);
-        previewPan.y = previewDragStart.panY + (e.clientY - previewDragStart.y);
-        applyPreviewTransform();
-        updateBboxes();
-        updateCropPreview();
-    });
-    window.addEventListener("mouseup", () => {
-        if (!previewDragging) return;
-        previewDragging = false;
-        box.classList.remove("dragging-image");
-        img.style.cursor = "";
-        const canvas = box.querySelector(".bbox-canvas");
-        if (canvas) canvas.style.cursor = "";
     });
 }
 

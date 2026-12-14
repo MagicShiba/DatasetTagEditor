@@ -8,6 +8,9 @@
 // 3. 选桶：取与原图宽高比最接近的桶（argmin |bucket_aspect - img_aspect|）；
 // 4. 裁剪：cover 式缩放（短边贴齐桶尺寸、长边溢出），再默认中心裁剪到桶尺寸。
 
+import { getPreviewImageRect } from "./imagePreview.js";
+import { previewPixelRatio } from "./previewCanvas.js";
+
 // mgds 中预定义的基础宽高比集合（横向方向，竖向由转置生成）
 const BUCKET_ASPECTS = [
     [1.0, 1.0], [1.0, 1.25], [1.0, 1.5], [1.0, 1.75], [1.0, 2.0],
@@ -113,7 +116,7 @@ function draw() {
         clearCanvas();
         return;
     }
-    const imgRect = img.getBoundingClientRect();
+    const imgRect = getPreviewImageRect();
     const prevRect = previewBox.getBoundingClientRect();
     if (imgRect.width <= 0 || imgRect.height <= 0) { clearCanvas(); return; }
     // 图像尚未加载完成时（切换图像的加载窗口）不绘制：
@@ -126,7 +129,6 @@ function draw() {
     const padTop = parseFloat(cs.paddingTop) || 0;
     const padRight = parseFloat(cs.paddingRight) || 0;
     const padBottom = parseFloat(cs.paddingBottom) || 0;
-    const dpr = window.devicePixelRatio || 1;
     const w = imgRect.width;
     const h = imgRect.height;
 
@@ -146,20 +148,22 @@ function draw() {
     const visR = Math.min(boxW, baseX + w), visB = Math.min(boxH, baseY + h);
     if (visR <= visL || visB <= visT) { clearCanvas(); return; }
     const visW = visR - visL, visH = visB - visT;
+    const ratio = previewPixelRatio(visW, visH);
 
     canvas.style.display = "block";
     canvas.style.left = visL + "px";
     canvas.style.top = visT + "px";
     canvas.style.width = visW + "px";
     canvas.style.height = visH + "px";
-    const bw = Math.max(1, Math.round(visW * dpr));
-    const bh = Math.max(1, Math.round(visH * dpr));
+    const bw = Math.max(1, Math.floor(visW * ratio));
+    const bh = Math.max(1, Math.floor(visH * ratio));
     if (canvas.width !== bw) canvas.width = bw;
     if (canvas.height !== bh) canvas.height = bh;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     // 用平移把「图像局部坐标」映射到可视区域，后续绘制逻辑保持不变
-    ctx.setTransform(dpr, 0, 0, dpr, -(visL - baseX) * dpr, -(visT - baseY) * dpr);
+    const sx = bw / visW, sy = bh / visH;
+    ctx.setTransform(sx, 0, 0, sy, -(visL - baseX) * sx, -(visT - baseY) * sy);
 
     // 计算裁剪区域（原图像素坐标 → 显示坐标按 w/iw 缩放）
     const rect = computeCropRect(img.naturalWidth, img.naturalHeight, getTargetResolution());
@@ -196,7 +200,7 @@ function getTargetResolution() {
 // 未启用裁剪预览或无图像时返回 null（供 bbox 画布对齐裁剪区域使用）
 export function getActiveCropRect() {
     if (!isEnabled() || !img || !img.src || !img.naturalWidth) return null;
-    const imgRect = img.getBoundingClientRect();
+    const imgRect = getPreviewImageRect();
     if (imgRect.width <= 0 || imgRect.height <= 0) return null;
     const rect = computeCropRect(img.naturalWidth, img.naturalHeight, getTargetResolution());
     if (!rect) return null;

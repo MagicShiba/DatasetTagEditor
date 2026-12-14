@@ -6,6 +6,7 @@ import { t } from "./i18n.js";
 import { setupPopup, showPopup } from "./popup.js";
 import { getExtension, withSuffix } from "./utils.js";
 import { getSetting, setSetting, settings, parseImageSize } from "./config.js";
+import { drawVisibleImage, previewPixelRatio } from "./previewCanvas.js";
 
 const STEP = 64;
 const MAX_SIZE = 10000;
@@ -31,6 +32,7 @@ let cropTouched = false;
 let onApplied = null;
 let popupPinned = false;
 let previewTimer = 0;
+let previewFrame = 0;
 let dragState = null;
 let zoom = 1;
 let pan = { x: 0, y: 0 };
@@ -163,6 +165,20 @@ function resample(src, sw, sh, dw, dh, kind) {
     return convolveAxis(tmp, dw, sh, dw, dh, kind, false);
 }
 
+// 仅在缩放模式或真正导出时生成原图像素副本。
+// 裁剪模式直接使用解码后的 Image，避免打开裁剪窗口就额外占用一份 RGBA 内存。
+function ensureSourceData() {
+    if (srcData || !srcImage) return;
+    const c = document.createElement("canvas");
+    c.width = srcW;
+    c.height = srcH;
+    const ctx = c.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(srcImage, 0, 0);
+    srcData = ctx.getImageData(0, 0, srcW, srcH);
+    c.width = 1;
+    c.height = 1;
+}
+
 // ------------------------------ 工具函数 ------------------------------
 
 // 提示统一走应用内 Toast（由 ui.js 注入），浮窗内不再保留状态栏
@@ -226,12 +242,19 @@ function syncFromCrop() {
     syncInputs();
 }
 
+// 画布覆盖整个预览区，但四周留白不属于图像。
+// 留白区域用于平移，不能参与创建或调整裁剪框。
+function isInsideImagePoint(point, metrics = viewMetrics()) {
+    return Number.isFinite(point.x) && Number.isFinite(point.y)
+        && point.x >= 0 && point.y >= 0
+        && point.x <= metrics.iw && point.y <= metrics.ih;
+}
+
 // ------------------------------ 预览绘制 ------------------------------
 // 预览使用「视口画布」：canvas 恒等于预览区大小，图像按 fitScale × zoom 绘制进去。
 // 缩放只影响绘制参数，不产生超大图层，显存占用恒定（不会放大后白屏/卡顿）。
 
 const MIN_ZOOM = 0.1;
-const MAX_ZOOM = 16;
 
 // 预览用尺寸：超过像素上限时按比例缩小，避免超大目标尺寸撑爆内存
 function previewSize(w, h) {
@@ -246,10 +269,22 @@ function previewSize(w, h) {
 let bitmapCache = { key: "", canvas: null };
 let sourceToken = 0;
 
+function clearBitmapCache() {
+    if (bitmapCache.canvas) {
+        // 尽快释放旧的 Canvas backing store，避免连续修改尺寸时旧预览
+        // 与新预览同时占用内存，等待垃圾回收才释放。
+        bitmapCache.canvas.width = 1;
+        bitmapCache.canvas.height = 1;
+    }
+    bitmapCache = { key: "", canvas: null };
+}
+
 function previewBitmap() {
     if (mode === "crop") return srcImage;
+    ensureSourceData();
     const key = `${sourceToken}|${targetW}x${targetH}|${algorithm}`;
     if (bitmapCache.key === key) return bitmapCache.canvas;
+    clearBitmapCache();
     const pv = previewSize(targetW, targetH);
     const c = document.createElement("canvas");
     c.width = pv.w;
@@ -278,6 +313,8 @@ function viewMetrics() {
 }
 
 function resetPreviewView() {
+    clearTimeout(previewTimer);
+    previewTimer = 0;
     zoom = 1;
     pan = { x: 0, y: 0 };
     renderPreview();
@@ -293,15 +330,15 @@ function updateZoomInfo(m) {
 function drawCropOverlay(m) {
     const ov = $("it_overlay");
     if (!ov) return;
-    const dpr = window.devicePixelRatio || 1;
-    const bw = Math.max(1, Math.round(m.boxW * dpr));
-    const bh = Math.max(1, Math.round(m.boxH * dpr));
+    const ratio = previewPixelRatio(m.boxW, m.boxH);
+    const bw = Math.max(1, Math.floor(m.boxW * ratio));
+    const bh = Math.max(1, Math.floor(m.boxH * ratio));
     if (ov.width !== bw) ov.width = bw;
     if (ov.height !== bh) ov.height = bh;
     ov.style.width = m.boxW + "px";
     ov.style.height = m.boxH + "px";
     const ctx = ov.getContext("2d");
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.setTransform(bw / m.boxW, 0, 0, bh / m.boxH, 0, 0);
     ctx.clearRect(0, 0, m.boxW, m.boxH);
     if (mode !== "crop" || !srcImage || crop.w <= 0 || crop.h <= 0) return;
 
@@ -338,39 +375,45 @@ function drawCropOverlay(m) {
     ctx.restore();
 }
 
+function clearPreviewLayers() {
+    for (const id of ["it_canvas", "it_overlay"]) {
+        const canvas = $(id);
+        if (!canvas) continue;
+        canvas.width = 1;
+        canvas.height = 1;
+        canvas.style.width = "1px";
+        canvas.style.height = "1px";
+    }
+    const box = $("it_preview");
+    if (box) box.classList.remove("is-panning");
+}
+
 function renderPreview() {
-    if (!srcImage || !srcData) return;
+    if (!srcImage) {
+        clearPreviewLayers();
+        return;
+    }
     const canvas = $("it_canvas");
     if (!canvas) return;
     const m = viewMetrics();
     if (m.boxW < 8 || m.boxH < 8) return; // 浮窗尚未完成布局
 
-    const dpr = window.devicePixelRatio || 1;
-    const bw = Math.max(1, Math.round(m.boxW * dpr));
-    const bh = Math.max(1, Math.round(m.boxH * dpr));
+    const ratio = previewPixelRatio(m.boxW, m.boxH);
+    const bw = Math.max(1, Math.floor(m.boxW * ratio));
+    const bh = Math.max(1, Math.floor(m.boxH * ratio));
     if (canvas.width !== bw) canvas.width = bw;
     if (canvas.height !== bh) canvas.height = bh;
     canvas.style.width = m.boxW + "px";
     canvas.style.height = m.boxH + "px";
 
     const ctx = canvas.getContext("2d");
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.setTransform(bw / m.boxW, 0, 0, bh / m.boxH, 0, 0);
     ctx.clearRect(0, 0, m.boxW, m.boxH);
     // 裁剪模式放大时用最近邻看清像素，其余情况平滑缩放
     ctx.imageSmoothingEnabled = mode === "crop" ? m.scale < 1 : true;
     try {
         // 只把视口里可见的那部分图像画出来：放大/平移时不会每帧处理整张原图
-        const src = previewBitmap();
-        const dLeft = Math.max(0, m.x), dTop = Math.max(0, m.y);
-        const dRight = Math.min(m.boxW, m.x + m.dw), dBottom = Math.min(m.boxH, m.y + m.dh);
-        if (dRight > dLeft && dBottom > dTop) {
-            const kx = src.width / m.dw, ky = src.height / m.dh;
-            ctx.drawImage(
-                src,
-                (dLeft - m.x) * kx, (dTop - m.y) * ky, (dRight - dLeft) * kx, (dBottom - dTop) * ky,
-                dLeft, dTop, dRight - dLeft, dBottom - dTop
-            );
-        }
+        drawVisibleImage(ctx, previewBitmap(), m);
     } catch (e) {
         toast(String(e.message || e), "error");
         return;
@@ -381,7 +424,21 @@ function renderPreview() {
 
 function schedulePreview() {
     clearTimeout(previewTimer);
-    previewTimer = setTimeout(renderPreview, 90);
+    previewTimer = setTimeout(() => {
+        previewTimer = 0;
+        renderPreview();
+    }, 90);
+}
+
+// 滚轮与拖动只更新视图，每个动画帧最多绘制一次。
+function requestPreviewFrame() {
+    clearTimeout(previewTimer);
+    previewTimer = 0;
+    if (previewFrame) return;
+    previewFrame = requestAnimationFrame(() => {
+        previewFrame = 0;
+        renderPreview();
+    });
 }
 
 // ------------------------------ 尺寸与模式 ------------------------------
@@ -492,13 +549,18 @@ function nudgeCropPos(dim, delta) {
     if (!srcImage || mode !== "crop") return;
     const cur = dim === "x" ? crop.x : crop.y;
     setCropPos(dim, cur + delta);
-    renderPreview();
+    requestPreviewFrame();
 }
 
 function setMode(next) {
     mode = next;
-    pan = { x: 0, y: 0 }; // 两种模式的适配比例不同，切换后回到居中
+    zoom = 1;
+    pan = { x: 0, y: 0 }; // 两种模式的适配比例不同，切换后回到适配视图
+    clearBitmapCache();
+    if (mode === "crop") srcData = null;
     const box = $("it_preview");
+    const canvas = $("it_canvas");
+    if (canvas) canvas.style.cursor = "";
     if (box) box.classList.toggle("is-crop", mode === "crop");
     const sw = $("it_mode_scale"), cw = $("it_mode_crop");
     if (sw) sw.classList.toggle("active", mode === "scale");
@@ -525,22 +587,21 @@ function setMode(next) {
 
 // 视口坐标 → 图像像素坐标：与 renderPreview 使用同一套 viewMetrics，缩放/平移后依然准确
 function canvasPoint(e) {
-    const canvas = $("it_canvas");
-    if (!canvas) return { x: 0, y: 0 };
-    const r = canvas.getBoundingClientRect();
-    if (!r.width || !r.height) return { x: 0, y: 0 };
+    const box = $("it_preview");
+    if (!box) return { x: Infinity, y: Infinity };
+    const r = box.getBoundingClientRect();
+    if (!box.clientWidth || !box.clientHeight) return { x: Infinity, y: Infinity };
     const m = viewMetrics();
-    const k = m.boxW / r.width; // CSS 尺寸可能因 DPR 取整有亚像素差
     return {
-        x: ((e.clientX - r.left) * k - m.x) / m.scale,
-        y: ((e.clientY - r.top) * k - m.y) / m.scale,
+        x: (e.clientX - r.left - box.clientLeft - m.x) / m.scale,
+        y: (e.clientY - r.top - box.clientTop - m.y) / m.scale,
     };
 }
 
 function hitTest(px, py) {
     if (!srcImage || crop.w <= 0) return null;
     // 命中容差固定为屏幕 10px，换算成图像像素
-    const pxTol = 10 / viewMetrics().scale;
+    const pxTol = Math.min(10 / viewMetrics().scale, Math.max(1, Math.min(crop.w, crop.h) / 4));
     const x1 = crop.x, y1 = crop.y, x2 = crop.x + crop.w, y2 = crop.y + crop.h;
     const l = Math.abs(px - x1) <= pxTol;
     const rgt = Math.abs(px - x2) <= pxTol;
@@ -618,6 +679,7 @@ function resizeCrop(kind, dx, dy, orig) {
 
 // 以裁剪框中心为锚点整体缩放（滚轮用），w/h 自动钳制；锁比例时同步两边
 function scaleCropBy(delta) {
+    if (!srcImage || crop.w <= 0 || crop.h <= 0) return;
     const cx = crop.x + crop.w / 2;
     const cy = crop.y + crop.h / 2;
     let w = clampInt(crop.w + delta * 2, 1, srcW);
@@ -638,15 +700,22 @@ function onPreviewWheel(e) {
     e.preventDefault();
     const box = $("it_preview");
     const rect = box.getBoundingClientRect();
-    const mx = e.clientX - rect.left, my = e.clientY - rect.top;
-    const cx = rect.width / 2, cy = rect.height / 2;
+    // viewMetrics 使用 clientWidth/clientHeight（不含边框），这里也使用同一坐标系，
+    // 避免鼠标锚点在预览边框处出现 1px 偏移。
+    const mx = e.clientX - rect.left - box.clientLeft;
+    const my = e.clientY - rect.top - box.clientTop;
+    const cx = box.clientWidth / 2, cy = box.clientHeight / 2;
     const factor = e.deltaY < 0 ? 1.1 : 1 / 1.1;
-    const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom * factor));
-    if (next === zoom) return;
-    pan.x = (mx - cx) - (mx - cx - pan.x) * (next / zoom);
-    pan.y = (my - cy) - (my - cy - pan.y) * (next / zoom);
+    const next = Math.max(MIN_ZOOM, zoom * factor);
+    if (next === zoom || !Number.isFinite(next * Math.max(srcW, srcH, targetW, targetH))) return;
+    const ratio = next / zoom;
+    const nextPanX = (mx - cx) - (mx - cx - pan.x) * ratio;
+    const nextPanY = (my - cy) - (my - cy - pan.y) * ratio;
+    if (!Number.isFinite(nextPanX) || !Number.isFinite(nextPanY)) return;
+    pan.x = nextPanX;
+    pan.y = nextPanY;
     zoom = next;
-    renderPreview();
+    requestPreviewFrame();
 }
 
 // 裁剪模式：滚轮直接调裁剪框（边框上拖该边，框内整体缩放），Alt/Ctrl+滚轮才是缩放预览。
@@ -654,7 +723,10 @@ function onPreviewWheel(e) {
 function onCanvasWheel(e) {
     if (!srcImage) return;
     e.stopPropagation();
-    if (mode !== "crop" || e.altKey || e.ctrlKey) {
+    // 画布覆盖整个预览区。图像外滚轮属于视图缩放，不能用无效的
+    // 图像坐标去调整裁剪框。
+    const insideImage = isInsideImagePoint(canvasPoint(e));
+    if (mode !== "crop" || e.altKey || e.ctrlKey || !insideImage) {
         onPreviewWheel(e);
         return;
     }
@@ -673,42 +745,68 @@ function onCanvasWheel(e) {
         scaleCropBy(dir * step);
     }
     syncFromCrop();
-    renderPreview();
+    requestPreviewFrame();
 }
 
 function onCanvasMouseDown(e) {
     if (mode !== "crop" || !srcImage || e.button !== 0 || e.altKey) return;
-    e.preventDefault();
     const p = canvasPoint(e);
+    // 图像外左键交给预览区的平移逻辑，不创建无效的 1×1 裁剪框。
+    if (!isInsideImagePoint(p)) return;
+    e.preventDefault();
     const kind = hitTest(p.x, p.y) || "new";
     const orig = { ...crop };
-    dragState = { kind, startX: p.x, startY: p.y, orig };
-    cropTouched = true;
-    if (kind === "new") crop = { x: Math.round(p.x), y: Math.round(p.y), w: 1, h: 1 };
+    dragState = {
+        kind,
+        startX: p.x,
+        startY: p.y,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        orig,
+        moved: false,
+    };
+    // 新框在真正拖动前不改写裁剪状态，单击不会留下 1×1 的细线。
+    if (kind !== "new") cropTouched = true;
 
     const move = (ev) => {
         if (!dragState) return;
         const cur = canvasPoint(ev);
         const dx = cur.x - dragState.startX;
         const dy = cur.y - dragState.startY;
-        if (dragState.kind === "inside") {
-            const b = cropBounds();
-            crop.x = clampInt(dragState.orig.x + dx, b.minX, b.maxX);
-            crop.y = clampInt(dragState.orig.y + dy, b.minY, b.maxY);
-        } else if (dragState.kind === "new") {
+        if (dragState.kind === "new") {
+            if (!dragState.moved
+                && Math.hypot(ev.clientX - dragState.startClientX, ev.clientY - dragState.startClientY) < 3) return;
+            dragState.moved = true;
+            cropTouched = true;
             const x1 = Math.max(0, Math.min(srcW, Math.round(dragState.startX)));
             const y1 = Math.max(0, Math.min(srcH, Math.round(dragState.startY)));
             const x2 = Math.max(0, Math.min(srcW, Math.round(cur.x)));
             const y2 = Math.max(0, Math.min(srcH, Math.round(cur.y)));
-            crop = { x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.max(1, Math.abs(x2 - x1)), h: Math.max(1, Math.abs(y2 - y1)) };
+            crop = {
+                x: Math.min(x1, x2),
+                y: Math.min(y1, y2),
+                w: Math.max(1, Math.abs(x2 - x1)),
+                h: Math.max(1, Math.abs(y2 - y1)),
+            };
+        } else if (dragState.kind === "inside") {
+            const b = cropBounds();
+            crop.x = clampInt(dragState.orig.x + dx, b.minX, b.maxX);
+            crop.y = clampInt(dragState.orig.y + dy, b.minY, b.maxY);
         } else {
             resizeCrop(dragState.kind, dx, dy, dragState.orig);
         }
         clampCrop();
         syncFromCrop();
-        renderPreview();
+        requestPreviewFrame();
     };
     const up = () => {
+        const state = dragState;
+        if (state && state.kind === "new" && (!state.moved || crop.w < 2 || crop.h < 2)) {
+            // 单击或几乎水平/垂直的一次拖动不应留下 1×1 细线，恢复拖动前的裁剪框。
+            crop = { ...state.orig };
+            syncFromCrop();
+            requestPreviewFrame();
+        }
         dragState = null;
         document.removeEventListener("mousemove", move);
         document.removeEventListener("mouseup", up);
@@ -717,20 +815,30 @@ function onCanvasMouseDown(e) {
     document.addEventListener("mouseup", up);
 }
 
-// 中键或 Alt+左键平移缩放后的预览
+// 中键、Alt+左键，或图像外左键平移缩放后的预览
 function onPreviewMouseDown(e) {
     if (!srcImage) return;
-    if (e.button === 0 && !e.altKey) return; // 左键交给裁剪手柄/框选
+    const canvas = $("it_canvas");
+    const point = canvas ? canvasPoint(e) : null;
+    const outsideImage = point && !isInsideImagePoint(point);
+    const canPan = e.button === 1
+        || (e.button === 0 && (e.altKey || outsideImage || mode !== "crop"));
+    if (!canPan) return; // 图像内普通左键交给裁剪交互
     e.preventDefault();
     panDrag = { x: e.clientX, y: e.clientY, panX: pan.x, panY: pan.y };
+    if (canvas) canvas.style.cursor = "grabbing";
+    const previewBox = $("it_preview");
+    if (previewBox) previewBox.classList.add("is-panning");
     const move = (ev) => {
         if (!panDrag) return;
         pan.x = panDrag.panX + (ev.clientX - panDrag.x);
         pan.y = panDrag.panY + (ev.clientY - panDrag.y);
-        renderPreview();
+        requestPreviewFrame();
     };
     const up = () => {
         panDrag = null;
+        if (canvas) canvas.style.cursor = "";
+        if (previewBox) previewBox.classList.remove("is-panning");
         document.removeEventListener("mousemove", move);
         document.removeEventListener("mouseup", up);
     };
@@ -743,6 +851,8 @@ function onPreviewMouseDown(e) {
 function showImageState(hasImage) {
     const el = $("it_no_image");
     if (el) el.classList.toggle("hidden", !!hasImage);
+    const preview = $("it_preview");
+    if (preview) preview.classList.toggle("has-image", !!hasImage);
 }
 
 // 解码二进制为 Image，返回 { img, url }；解码失败时释放 objectURL 并抛错
@@ -769,13 +879,10 @@ async function setSourceImage(img, path, url) {
     srcW = img.naturalWidth;
     srcH = img.naturalHeight;
     sourceToken++;
-
-    const c = document.createElement("canvas");
-    c.width = srcW;
-    c.height = srcH;
-    const ctx = c.getContext("2d", { willReadFrequently: true });
-    ctx.drawImage(img, 0, 0);
-    srcData = ctx.getImageData(0, 0, srcW, srcH);
+    clearBitmapCache();
+    srcData = null;
+    dragState = null;
+    panDrag = null;
 
     targetW = srcW;
     targetH = srcH;
@@ -786,7 +893,6 @@ async function setSourceImage(img, path, url) {
     const info = $("it_source_info");
     if (info) info.textContent = `${srcW} × ${srcH} · ${(srcExt || "?").toUpperCase()} · ${path}`;
     resetPreviewView();
-    renderPreview();
 }
 
 // 清空图像状态：未指定图像就打开浮窗时调用，避免残留上一张图的画布
@@ -800,6 +906,9 @@ function clearSource() {
     srcW = 0;
     srcH = 0;
     sourceToken++;
+    clearBitmapCache();
+    dragState = null;
+    panDrag = null;
     crop = { x: 0, y: 0, w: 0, h: 0 };
     cropTouched = false;
     const canvas = $("it_canvas");
@@ -868,6 +977,7 @@ async function renderOutputBlob(ext) {
         ctx.imageSmoothingEnabled = false;
         ctx.drawImage(srcImage, crop.x, crop.y, crop.w, crop.h, 0, 0, targetW, targetH);
     } else {
+        ensureSourceData();
         const out = resample(srcData.data, srcW, srcH, targetW, targetH, algorithm);
         ctx.putImageData(new ImageData(out, targetW, targetH), 0, 0);
     }
@@ -1213,7 +1323,6 @@ export function initImageTool(options = {}) {
         if (follow) follow.checked = true;
         resetPreviewView();
         syncInputs();
-        renderPreview();
     });
     bind("it_save", "click", applyToCurrentImage);
     bind("it_save_as", "click", saveAsImage);
@@ -1222,6 +1331,23 @@ export function initImageTool(options = {}) {
     if (canvas) {
         canvas.addEventListener("mousedown", onCanvasMouseDown);
         canvas.addEventListener("wheel", onCanvasWheel, { passive: false });
+        canvas.addEventListener("mousemove", (e) => {
+            if (!srcImage || panDrag) return;
+            const point = canvasPoint(e);
+            if (mode !== "crop" || !isInsideImagePoint(point)) {
+                canvas.style.cursor = "grab";
+                return;
+            }
+            const kind = hitTest(point.x, point.y);
+            const cursors = {
+                nw: "nwse-resize", se: "nwse-resize",
+                ne: "nesw-resize", sw: "nesw-resize",
+                n: "ns-resize", s: "ns-resize",
+                w: "ew-resize", e: "ew-resize",
+                inside: "move",
+            };
+            canvas.style.cursor = cursors[kind] || "crosshair";
+        });
     }
     const previewBox = $("it_preview");
     if (previewBox) {

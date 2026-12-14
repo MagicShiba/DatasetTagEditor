@@ -145,6 +145,7 @@ const POPUP_DEFS = [
                             <div class="it-number">
                                 <span class="it-number-label">X</span>
                                 <input type="number" id="it_x" value="0">
+                                <span class="it-number-preset-spacer" aria-hidden="true"></span>
                                 <span class="it-number-arrows">
                                     <button type="button" id="it_x_inc" title="+64">▲</button>
                                     <button type="button" id="it_x_dec" title="-64">▼</button>
@@ -154,6 +155,7 @@ const POPUP_DEFS = [
                             <div class="it-number">
                                 <span class="it-number-label">Y</span>
                                 <input type="number" id="it_y" value="0">
+                                <span class="it-number-preset-spacer" aria-hidden="true"></span>
                                 <span class="it-number-arrows">
                                     <button type="button" id="it_y_inc" title="+64">▲</button>
                                     <button type="button" id="it_y_dec" title="-64">▼</button>

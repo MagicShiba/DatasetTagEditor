@@ -132,7 +132,8 @@
                     <button id="btn_toggle_preview_bg" class="preview-bg-btn" data-i18n-title="gallery.toggle_preview_bg" title="切换预览背景">⇆</button>
                 </div>
                 <div id="image_preview" class="image-preview">
-                    <img id="preview_img" alt="" draggable="false">
+                    <img id="preview_img" alt="" draggable="false" hidden>
+                    <canvas id="preview_canvas" class="preview-canvas" hidden></canvas>
                     <canvas id="crop_canvas" class="crop-canvas"></canvas>
                     <canvas id="bbox_canvas" class="bbox-canvas"></canvas>
                     <textarea id="bbox_label_input" class="bbox-label-input" rows="1" autocomplete="off"></textarea>
