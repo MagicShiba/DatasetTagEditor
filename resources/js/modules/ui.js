@@ -7,7 +7,7 @@ import { PathFilter, FilterMode, FilterLogic, SortBy, SortOrder, joinTagsWithSep
 import { TagFilterState } from "./tagfilter_state.js";
 import * as api from "./api.js";
 import * as thumbs from "./thumbnails.js";
-import { normalizePath, getStem, getExtension, getImageMime, withSuffix, getBasename, getDirname, formatAspectRatio, floorToMultiple, splitCaption, splitCaptionWithSepts, setTagSeparators, normalizeSepSpaces, expandJsonInText, compressJsonInText, errText } from "./utils.js";
+import { normalizePath, getStem, getExtension, getImageMime, withSuffix, getBasename, getDirname, formatAspectRatio, floorToMultiple, splitCaption, splitCaptionWithSepts, setTagSeparators, normalizeSepSpaces, expandJsonInText, compressJsonInText } from "./utils.js";
 import { parseRules, applyHighlight, escapeHtml } from "./highlight.js";
 import { initAutocomplete, loadAutocompleteData, bindAutocomplete } from "./autocomplete.js";
 import * as llm from "./llm.js";
@@ -20,6 +20,7 @@ import { initPopups } from "./popups.js";
 import { applyTheme, applyThemeFromSettings, normalizeHexColor, ACCENT_DEFAULT, ACCENT_PRESETS } from "./theme.js";
 import { initImageTool, openImageTool, renderCommonSizes } from "./imageTool.js";
 import { initPreviewZoom as initViewportPreview, resetPreviewZoom } from "./imagePreview.js";
+import { openExtensionWindow } from "./extensions.js";
 
 // ================================================================
 // 0. 外观主题（设置页即时预览，主题应用逻辑见 theme.js）
@@ -1538,38 +1539,6 @@ async function runConvertBboxRange() {
     showToast(tf("extra_tools.convert_done", { img: images, n: blocks }), "success");
 }
 
-/**
- * 打开一个应用程序级子窗口（相似图查找 / 语义搜索 / 边界框画板共用）。
- * 这三个窗口全靠原生接口（文件系统 / 进程），用 window.open 开出来也没法用，
- * 所以失败只提示、不做降级。
- * @param {string} page 页面路径，如 "/bbox_studio.html"
- * @param {{title:string, width:number, height:number, minWidth:number, minHeight:number,
- *          windowArg:string, query?:string}} opts
- *        windowArg 拼进 --window=<arg>_<时间戳>，让每个子进程有自己的进程参数
- */
-async function openChildWindow(page, { title, width, height, minWidth, minHeight, windowArg, query = "" }) {
-    try {
-        const parentPid = await Neutralino.app.getProcessId();
-        await Neutralino.window.create(`${page}?parentPid=${parentPid}${query}`, {
-            title,
-            width,
-            height,
-            minWidth,
-            minHeight,
-            enableInspector: true,
-            borderless: true,       // 外框由页面自己画（见 windowChrome.js）
-            resizable: false,
-            maximizable: true,
-            hidden: true,           // 先隐藏，页面画好首帧再 show，避免闪白
-            exitProcessOnClose: true,
-            processArgs: `--window=${windowArg}_${Date.now()}`,
-        });
-    } catch (e) {
-        console.warn("window.create failed", e);
-        showToast(tf("extra_tools.open_failed", { name: title }) + errText(e), "error");
-    }
-}
-
 // 初始化额外工具面板（按钮 + 结果浮窗交互）
 function initExtraTools() {
     const btn = document.getElementById("btn_check_json");
@@ -1593,36 +1562,26 @@ function initExtraTools() {
         } catch (e) {
             console.warn("画板初始数据写入失败，画板将打开为空白", e);
         }
-        await openChildWindow("/bbox_studio.html", {
-            title: t("extra_tools.bbox_studio_title"),
-            width: 1280, height: 800, minWidth: 560, minHeight: 360,
-            windowArg: "bbox_studio",
-        });
+        try { await openExtensionWindow("bboxStudio"); }
+        catch (e) { console.warn("window.create failed", e); showToast(String(e.message || e), "error"); }
     });
     // 相似图查找：启动独立的应用程序级窗口（后端由该窗口自己拉起）
     const similarFinderBtn = document.getElementById("btn_open_similar_finder");
     if (similarFinderBtn) similarFinderBtn.addEventListener("click", () => {
-        openChildWindow("/similar_finder.html", {
-            title: t("extra_tools.similar_finder_title"),
-            width: 1360, height: 860, minWidth: 900, minHeight: 560,
-            windowArg: "similar_finder",
-        });
+        openExtensionWindow("similarFinder")
+            .catch((e) => { console.warn("window.create failed", e); showToast(String(e.message || e), "error"); });
     });
     // 语义搜索：初始图片通过 storage 传递，避免 URL 中的 & 截断原生窗口参数。
     const semanticSearchBtn = document.getElementById("btn_open_semantic_search");
     if (semanticSearchBtn) semanticSearchBtn.addEventListener("click", async () => {
-        const seedImage = app.gallerySelectedPath || "";
-        try {
-            if (seedImage) await Neutralino.storage.setData("semantic_search_init_data", seedImage);
-            else await Neutralino.storage.removeData("semantic_search_init_data");
-        } catch (e) {
-            console.warn("语义搜索初始图片写入失败", e);
-        }
-        openChildWindow("/semantic_search.html", {
-            title: t("extra_tools.semantic_search_title"),
-            width: 1180, height: 820, minWidth: 900, minHeight: 560,
-            windowArg: "semantic_search",
-        });
+        openExtensionWindow("semanticSearch", {
+            prepare: async () => {
+                const seedImage = app.gallerySelectedPath || "";
+                if (seedImage) await Neutralino.storage.setData("semantic_search_init_data", seedImage);
+                else await Neutralino.storage.removeData("semantic_search_init_data");
+            },
+        })
+            .catch((e) => { console.warn("window.create failed", e); showToast(String(e.message || e), "error"); });
     });
     // 图像分辨率调整：页面内浮窗，载入当前画廊选中的图像
     const imageToolBtn = document.getElementById("btn_open_image_tool");

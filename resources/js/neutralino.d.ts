@@ -130,6 +130,7 @@ declare function createWatcher(path: string): Promise<number>;
 declare function removeWatcher(id: number): Promise<number>;
 declare function getWatchers(): Promise<Watcher[]>;
 declare function updateOpenedFile(id: number, event: string, data?: any): Promise<void>;
+declare function getOpenedFiles(): Promise<number[]>;
 declare function getOpenedFileInfo(id: number): Promise<OpenedFile>;
 declare function readDirectory(path: string, options?: DirectoryReaderOptions): Promise<DirectoryEntry[]>;
 declare function copy(source: string, destination: string, options?: CopyOptions): Promise<void>;
@@ -247,6 +248,14 @@ export interface CPUInfo {
 	physicalCores: number;
 	physicalUnits: number;
 }
+export interface GPUInfo {
+	id: number;
+	vendor: string;
+	name: string;
+	memorySize: number;
+	cacheSize: number;
+	maxFrequency: number;
+}
 export interface Display {
 	id: number;
 	resolution: Resolution;
@@ -284,6 +293,7 @@ declare function getArch(): Promise<string>;
 declare function getKernelInfo(): Promise<KernelInfo>;
 declare function getOSInfo(): Promise<OSInfo>;
 declare function getCPUInfo(): Promise<CPUInfo>;
+declare function getGPUs(): Promise<GPUInfo[]>;
 declare function getDisplays(): Promise<Display[]>;
 declare function getDisks(): Promise<Disk>;
 declare function getHostname(): Promise<string>;
@@ -553,13 +563,13 @@ declare namespace custom {
 	export { getMethods };
 }
 declare namespace filesystem {
-	export { access, appendBinaryFile, appendFile, chmod, chown, copy, createDirectory, createWatcher, getAbsolutePath, getJoinedPath, getNormalizedPath, getOpenedFileInfo, getPathParts, getPermissions, getRelativePath, getStats, getUnnormalizedPath, getWatchers, move, openFile, readBinaryFile, readDirectory, readFile, remove, removeWatcher, setPermissions, updateOpenedFile, writeBinaryFile, writeFile };
+	export { access, appendBinaryFile, appendFile, chmod, chown, copy, createDirectory, createWatcher, getAbsolutePath, getJoinedPath, getNormalizedPath, getOpenedFileInfo, getOpenedFiles, getPathParts, getPermissions, getRelativePath, getStats, getUnnormalizedPath, getWatchers, move, openFile, readBinaryFile, readDirectory, readFile, remove, removeWatcher, setPermissions, updateOpenedFile, writeBinaryFile, writeFile };
 }
 declare namespace os {
 	export { execCommand, getEnv, getEnvs, getLocaleInfo, getPath, getSpawnedProcesses, open$1 as open, setEnv, setTray, showFolderDialog, showMessageBox, showNotification, showOpenDialog, showSaveDialog, spawnProcess, trashItem, updateSpawnedProcess };
 }
 declare namespace computer {
-	export { getArch, getCPUInfo, getDisks, getDisplays, getHostname, getKernelInfo, getMachineId, getMemoryInfo, getMousePosition, getNetworkInterfaces, getOSInfo, sendKey, setMouseGrabbing, setMousePosition };
+	export { getArch, getCPUInfo, getDisks, getDisplays, getGPUs, getHostname, getKernelInfo, getMachineId, getMemoryInfo, getMousePosition, getNetworkInterfaces, getOSInfo, sendKey, setMouseGrabbing, setMousePosition };
 }
 declare namespace storage {
 	export { clear, getData, getKeys, removeData, setData };
