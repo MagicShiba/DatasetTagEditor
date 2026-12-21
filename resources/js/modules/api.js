@@ -1,6 +1,6 @@
 // api.js - Neutralino 文件系统/系统 API 封装
 
-import { normalizePath, getDirname } from "./utils.js";
+import { normalizePath, getDirname, appRoot, sleep } from "./utils.js";
 
 // 支持的图片扩展名（小写，含点）
 const IMAGE_EXTS = new Set([
@@ -199,6 +199,46 @@ export async function readTextFileSmart(p) {
         return decodeTextBuffer(buf);
     } catch (e) {
         return null;
+    }
+}
+
+// 异步执行命令并取回输出，返回 stdout 字符串；失败/超时返回 null。
+//
+// Neutralino 的 WebSocket 服务端是单线程的：同步 execCommand 在等待命令退出期间会堵住
+// 所有后续原生请求（包括顶栏拖动用的 window.beginDrag），加载模型时 tasklist / netstat
+// 变慢，拖动就会延迟到鼠标松开后才执行。这里改用 spawnProcess（立即返回、退出后由运行时
+// 回收进程句柄），命令输出重定向到临时文件，轮询文件只产生很短的文件系统请求。
+// 用 done 标记文件确认输出文件已写完，避免读到半截；cwd 保持调用方指定的目录。
+let cmdCaptureSeq = 0;
+export async function execCommandCapture(command, { cwd = ".", timeoutMs = 12000 } = {}) {
+    if (typeof Neutralino === "undefined" || !Neutralino.os || !Neutralino.os.spawnProcess) return null;
+    const dir = `${appRoot()}/cache/semantic`;
+    const id = `cmd_${Date.now()}_${++cmdCaptureSeq}_${Math.random().toString(36).slice(2, 8)}`;
+    const out = `${dir}/${id}.out`;
+    const done = `${dir}/${id}.done`;
+    const winOut = out.replace(/\//g, "\\");
+    const winDone = done.replace(/\//g, "\\");
+    let procId = 0;
+    try {
+        await createDirectory(dir);
+        const line = `${command} > "${winOut}" 2>&1 & echo 1 > "${winDone}"`;
+        const proc = await Neutralino.os.spawnProcess(line, { cwd });
+        procId = Number(proc && proc.id) || 0;
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+            if (await pathExists(done)) {
+                return (await readTextFile(out)) || "";
+            }
+            await sleep(30);
+        }
+        // 超时后收掉挂着的命令，免得后台一直占着
+        if (procId) Neutralino.os.updateSpawnedProcess(procId, "exit").catch(() => {});
+        return null;
+    } catch (e) {
+        return null;
+    } finally {
+        await removeFile(out);
+        await removeFile(done);
     }
 }
 

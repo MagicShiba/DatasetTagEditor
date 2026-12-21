@@ -34,11 +34,11 @@ async function ownExeName() {
     return exeNameCache;
 }
 
-/** 子窗口启动时登记自己；返回自己的 pid（拿不到返回 0） */
+/** 子窗口启动时登记自己 */
 async function registerChildWindow() {
     try {
         const pid = await ownPid();
-        if (!pid) return 0;
+        if (!pid) return;
         const rec = {
             pid,
             url: location.pathname + location.search,
@@ -46,10 +46,8 @@ async function registerChildWindow() {
             ts: Date.now(),
         };
         await Neutralino.storage.setData(KEY_PREFIX + pid, JSON.stringify(rec));
-        return pid;
     } catch (e) {
         console.warn("登记子窗口失败，主窗口退出时可能收不掉本窗口", e);
-        return 0;
     }
 }
 
@@ -136,9 +134,9 @@ export async function sweepOrphanWindows() {
  */
 function startChildGuard(onExit) {
     const parentPid = Number(new URLSearchParams(location.search).get("parentPid")) || 0;
-    if (!parentPid) return () => {};
+    if (!parentPid) return;
     let stopped = false;
-    let misses = 0;          // 连续两次查不到才认定父进程没了：execCommand 偶尔失败不能当成"父进程已退出"
+    let misses = 0;          // 连续两次查不到才认定父进程没了：查询偶发失败/超时不能当成"父进程已退出"
     const timer = setInterval(async () => {
         if (stopped) return;
         if (await pidName(parentPid)) { misses = 0; return; }
@@ -148,7 +146,6 @@ function startChildGuard(onExit) {
         try { await onExit("parent-gone"); }
         catch (e) { console.warn("父进程退出后的收尾失败", e); }
     }, GUARD_INTERVAL);
-    return () => { stopped = true; clearInterval(timer); };
 }
 
 // 窗口创建时是 hidden 的：等两帧确保首帧已绘制再显示，避免点击后先白一下

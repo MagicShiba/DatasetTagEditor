@@ -2357,7 +2357,14 @@ function setupUI() {
 async function takeSeedImage() {
     try {
         const seed = await Neutralino.storage.getData("semantic_search_init_data");
-        await Neutralino.storage.removeData("semantic_search_init_data");
+        // storage 对不存在的键会报错；只有读到实际数据时才删除。
+        if (seed !== null && seed !== undefined) {
+            try {
+                await Neutralino.storage.removeData("semantic_search_init_data");
+            } catch (e) {
+                console.warn("语义搜索初始图片清理失败", e);
+            }
+        }
         if (seed) return seed;
     } catch (e) { /* 兼容 storage 不可用的启动环境 */ }
     // 兼容旧版主窗口仍通过查询参数传图的情况。

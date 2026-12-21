@@ -1576,9 +1576,21 @@ function initExtraTools() {
     if (semanticSearchBtn) semanticSearchBtn.addEventListener("click", async () => {
         openExtensionWindow("semanticSearch", {
             prepare: async () => {
-                const seedImage = app.gallerySelectedPath || "";
-                if (seedImage) await Neutralino.storage.setData("semantic_search_init_data", seedImage);
-                else await Neutralino.storage.removeData("semantic_search_init_data");
+                // 初始图片只是便捷功能；storage 不可用时也不能阻止窗口打开。
+                try {
+                    const seedImage = app.gallerySelectedPath || "";
+                    if (seedImage) {
+                        await Neutralino.storage.setData("semantic_search_init_data", seedImage);
+                    } else {
+                        // Neutralino.storage 删除不存在的键会抛错，因此先确认键存在。
+                        const oldSeed = await Neutralino.storage.getData("semantic_search_init_data");
+                        if (oldSeed !== null && oldSeed !== undefined) {
+                            await Neutralino.storage.removeData("semantic_search_init_data");
+                        }
+                    }
+                } catch (e) {
+                    console.warn("语义搜索初始图片传递失败，窗口将打开为空白", e);
+                }
             },
         })
             .catch((e) => { console.warn("window.create failed", e); showToast(String(e.message || e), "error"); });

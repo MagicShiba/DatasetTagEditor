@@ -10,8 +10,8 @@
 //   模型时还会静默回退到当前已加载的 embedding 模型。原生 llama-server 的 /embeddings
 //   才接受 multimodal_data，这是图像通道的唯一入口。
 
-import { pathExists, readDirSafe } from "./api.js";
-import { canonicalPath as norm, mapLimit, sleep, errText } from "./utils.js";
+import { pathExists, readDirSafe, createDirectory, readTextFile, execCommandCapture } from "./api.js";
+import { canonicalPath as norm, mapLimit, sleep, errText, appRoot } from "./utils.js";
 import { t as tr } from "./i18n.js";
 import { readRecord, writeRecord, clearRecord, pidName, listenerPid, listeners, killPid, killRecordedServer } from "./semServerRecord.js";
 
@@ -21,7 +21,7 @@ const HEALTH_WAIT_MS = 45000;     // 等后端就绪的上限，CUDA 版首次�
 const CONTEXT = 4096;             // 上下文长度，够一批 16 张 × ~130 token
 const PATCH = 16;                 // 视觉 patch 边长
 const POOL = 3;                   // patch 池化倍数 → 每个软 token 覆盖 48px
-const BATCH_MAX = 16;             // 单次请求最多几张：实测 32ms/张且与批量无关，16 张能把往返开销压下去
+export const BATCH_MAX = 16;       // 单次请求最多几张：实测 32ms/张且与批量无关，16 张能把往返开销压下去
 const ENCODE_CONCURRENCY = 4;     // 预处理并发数：解码 4MP 图要 70ms，并发才能喂饱 GPU；4 张约占 64MB 内存
 const JPEG_QUALITY = 0.92;
 
@@ -258,15 +258,6 @@ export function taskInfoFromSignature(sig) {
 }
 
 /**
- * 文本缓存指纹：前缀一变，旧向量就不是同一个空间里的东西了，必须整份重建。
- * 用前缀原文而不是 id，是为了让"改了预设文案"也能自然失效。
- */
-export function taskSignature() {
-    const t = getTaskPrefixes();
-    return `${t.query}||${t.doc}`;
-}
-
-/**
  * 查询文本，按当前任务的前缀编码。
  * 文本找图是跨模态检索，图像向量本身不带前缀，用检索前缀最贴 —— 见 retrievalQueryText()。
  */
@@ -280,20 +271,17 @@ export function retrievalQueryText(text) {
 // 调用方按"前后差值"取分段耗时（见 semCache 的 scanFolder），所以这里只累计、不重置。
 const perf = { prepareMs: 0, inferMs: 0, readMs: 0, decodeMs: 0, scaleMs: 0, jpegMs: 0 };
 export function getEncodeStats() { return { ...perf }; }
-export { BATCH_MAX };
 
-let ctx = null;              // { port, marker, procId, pid, backend, model, adopted }
+let ctx = null;              // { port, marker, pid, backendDir, backend, model, adopted }
 let ensurePromise = null;
 let closing = false;
 
 // 当前后端进程的状态。llama-server 把所有日志（包括启动失败原因）都写在 stderr，
 // 不接出来就只剩"25 秒未就绪"这种没法排查的结论。
-let curProcId = null;
 let curProcPid = 0;
 let curProcDead = false;
-let curProcCode = null;
 let curProcErr = "";
-let eventsHooked = false;
+let curProcLog = "";
 
 // 日志只落控制台：失败原因已经随异常（tailErr）一起抛给界面，不需要再存一份环形缓冲。
 const pushLog = (msg) => console.log("[sembackend]", msg);
@@ -402,8 +390,10 @@ async function findModels(lmsDir, modelRoot) {
     if (await pathExists(lmsExe)) {
         try {
             const cmd = `"${lmsExe}" ls --json`;
-            const res = await Neutralino.os.execCommand(cmd, { cwd: lmsDir });
-            const arr = JSON.parse(res.stdOut || "[]");
+            // 异步执行，lms 扫描目录慢时也不堵 Neutralino 服务端
+            const out = await execCommandCapture(cmd, { cwd: lmsDir, timeoutMs: 30000 });
+            if (out === null) throw new Error("lms ls timeout");
+            const arr = JSON.parse(out || "[]");
             for (const m of arr) {
                 if (m.type !== "embedding") continue;
                 if (!m.path || !/\.gguf$/i.test(m.path)) continue;
@@ -649,45 +639,6 @@ async function encodeImageFile(path, budget = tokenBudget) {
 
 // ---------------------------------------------------------------- 进程管理
 
-// 订阅子进程输出。Neutralino 的 spawnProcess 会把 stdout/stderr 逐块抛事件，
-// 只有 id 对得上当前后端时才收（别的窗口可能也开了后端）。
-function hookSpawnEvents() {
-    if (eventsHooked) return;
-    if (typeof Neutralino === "undefined" || !Neutralino.events) return;
-    eventsHooked = true;
-    Neutralino.events.on("spawnedProcess", (evt) => {
-        const d = (evt && evt.detail) || {};
-        if (curProcId === null || d.id !== curProcId) return;
-        if (d.action === "stdErr" || d.action === "stdOut") {
-            const s = String(d.data || "").trim();
-            if (!s) return;
-            curProcErr = (curProcErr + "\n" + s).slice(-6000);
-            // 全量写进日志会刷屏，这里只挑和失败有关的行
-            for (const line of s.split(/\r?\n/)) {
-                const t = line.trim();
-                if (t && /error|failed|cannot|unable|invalid|not found|unknown argument|out of memory|no such/i.test(t)) {
-                    pushLog("后端: " + t.slice(0, 300));
-                }
-            }
-        } else if (d.action === "exit") {
-            curProcDead = true;
-            curProcCode = d.data;
-            pushLog(`后端进程退出，code=${d.data}`);
-        }
-    });
-}
-
-// 退出码翻成人话，光甩一个整数没人看得懂
-const EXIT_HINTS = {
-    3221225781: "exit_hint_dll",
-    3221225477: "exit_hint_access_violation",
-    3221226505: "exit_hint_stack",
-    1: "exit_hint_bad_args",
-};
-
-// 退出码说明按当前语言取，光甩一个整数没人看得懂
-const exitHint = (code) => (EXIT_HINTS[code] ? tr(`semantic.${EXIT_HINTS[code]}`) : "");
-
 // 错误尾部：把后端最后几行输出拼进来，直接说明为什么起不来
 function tailErr() {
     const s = curProcErr.trim();
@@ -711,7 +662,7 @@ async function ping(port, timeoutMs = 600) {
 
 // 挑一个没人应答的端口：能应答说明已有实例在跑，换下一个
 async function pickPort(start) {
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0; i < PORT_SPAN; i++) {
         if (!(await ping(start + i, 250))) return start + i;
     }
     return start;
@@ -729,20 +680,39 @@ function buildServerCommand(cfg, port) {
         "-t", String(cfg.threads || Math.min(8, (typeof navigator !== "undefined" && navigator.hardwareConcurrency) || 8)),
         "--no-warmup",
     ];
+    // stdout/stderr 不能继续接入 Neutralino 的 spawnedProcess WebSocket：加载阶段的日志
+    // 会让 window.beginDrag 这样的窗口调用排队。日志重定向由 spawnServer 追加。
     return `llama-server.exe ${args.join(" ")}`;
+}
+
+// 新启动路径把后端输出重定向到了文件；只在失败时读取，避免正常加载期间再次占用 IPC。
+async function loadProcessLog() {
+    if (!curProcLog) return;
+    const text = await readTextFile(curProcLog);
+    if (text) curProcErr = String(text).slice(-6000);
 }
 
 // CUDA 的 cudart/cublas 只在 vendor 目录里，必须出现在 PATH 上，
 // 否则 llama-server 以 0xC0000135（找不到 DLL）直接退出，且没有任何日志。
 //
-// 首选做法是临时改写本进程的 PATH 再 spawn：子进程继承的是完整环境。
-// 用 spawnProcess 的 envs 选项会构造一个只有 PATH 的极简环境块，SystemRoot/ComSpec
+// 首选做法是临时改写本进程的 PATH 再启动：子进程继承的是完整环境。
+// 用 execCommand 的 envs 选项会构造一个只有 PATH 的极简环境块，SystemRoot/ComSpec
 // 之类统统丢失，是个容易踩的坑，所以只作兜底。
 // 进程创建完成后立刻恢复父进程 PATH，不影响 Neutralino 自己后续的命令。
 async function spawnServer(cmd, cfg) {
     const vendor = cfg.vendor ? norm(cfg.vendor) : "";
     const opts = { cwd: cfg.backend.dir };
-    if (!vendor) return Neutralino.os.spawnProcess(cmd, opts);
+    // background execCommand 不创建 stdout/stderr 回调，模型加载输出直接写入日志文件，
+    // 不经过 Neutralino 的 WebSocket；启动阶段通过 PID 检查与 /health 判断状态。
+    const logPath = `${appRoot()}/cache/semantic/llama-server.log`;
+    curProcLog = logPath;
+    try { await createDirectory(`${appRoot()}/cache/semantic`); } catch (e) { /* 已存在或无法创建 */ }
+    const loggedCmd = `${cmd} > "${logPath}" 2>&1`;
+    const launch = async (command, options) => {
+        const result = await Neutralino.os.execCommand(command, { ...options, background: true });
+        return { pid: Number(result.pid) || 0 };
+    };
+    if (!vendor) return launch(loggedCmd, opts);
 
     let oldPath = "";
     try { oldPath = await Neutralino.os.getEnv("PATH"); } catch (e) { /* 取不到就只给 vendor */ }
@@ -752,11 +722,11 @@ async function spawnServer(cmd, cfg) {
         await Neutralino.os.setEnv("PATH", merged);
     } catch (e) {
         pushLog("无法改写进程 PATH，退回命令内 set：" + errText(e));
-        return Neutralino.os.spawnProcess(`set "PATH=${merged}" && ${cmd}`, { ...opts, envs: { PATH: merged } });
+        return launch(`set "PATH=${merged}" && ${loggedCmd}`, { ...opts, envs: { PATH: merged } });
     }
 
     try {
-        return await Neutralino.os.spawnProcess(cmd, opts);
+        return await launch(loggedCmd, opts);
     } finally {
         try { await Neutralino.os.setEnv("PATH", oldPath || ""); } catch (e) { /* 忽略 */ }
     }
@@ -799,12 +769,10 @@ async function myPid() {
  * 「记录里找到的」和「扫端口找到的」两条路径共用这一段，免得两处各写一遍。
  */
 function adoptContext({ port, marker, pid, backendDir, backend, model }) {
-    curProcId = null;          // 不是本窗口起的，没有 Neutralino 句柄，也不必订阅输出
     curProcPid = pid;
     curProcDead = false;
-    curProcCode = null;
     curProcErr = "";
-    ctx = { port, marker, procId: null, pid, backendDir, backend, model, adopted: true };
+    ctx = { port, marker, pid, backendDir, backend, model, adopted: true };
     return ctx;
 }
 
@@ -931,15 +899,12 @@ export async function ensureServer(cfg) {
         const port = await pickPort(PORT_BASE);
         const cmd = buildServerCommand(cfg, port);
 
-        hookSpawnEvents();
-        curProcId = null;
         curProcDead = false;
-        curProcCode = null;
         curProcErr = "";
+        curProcLog = "";
 
         pushLog(`启动 ${cfg.backend.name} :${port}`);
         const proc = await spawnServer(cmd, cfg);
-        curProcId = proc.id;
         curProcPid = proc.pid;
         // 先落一份"启动中"的记录：万一加载模型时程序被强制结束，下次能认出这个包装层并收掉，
         // 不至于留下一个没人管的 llama-server 又新起第二个。
@@ -953,15 +918,21 @@ export async function ensureServer(cfg) {
         const startedAt = Date.now();
         const deadline = startedAt + HEALTH_WAIT_MS;
         let announced = false;
+        let nextPidCheckAt = startedAt;
         while (Date.now() < deadline) {
             await sleep(250);
-            // 启动即退出：八成是 DLL 缺失、参数不被识别、端口被占或显存不足，
-            // 后端的 stderr 里一定有原因，直接抛出来，别让用户干等。
+            // execCommand(background) 没有 spawnedProcess exit 事件，低频核对 PID，
+            // 避免每帧都额外启动 tasklist 查询进程。
+            if (!curProcDead && curProcPid && Date.now() >= nextPidCheckAt) {
+                nextPidCheckAt = Date.now() + 2000;
+                if (!(await pidName(curProcPid))) {
+                    curProcDead = true;
+                    pushLog("后端启动进程提前退出");
+                }
+            }
             if (curProcDead) {
-                const why = exitHint(curProcCode);
-                const hint = why ? "\n" + tr("semantic.exit_reason").replace("{hint}", why) : "";
-                throw new Error(tr("semantic.err_launch_exit")
-                    .replace("{code}", String(curProcCode)).replace("{hint}", hint).replace("{tail}", tailErr()));
+                await loadProcessLog();
+                throw new Error(tr("semantic.err_launch_exit").replace("{tail}", tailErr()));
             }
             if (!announced && Date.now() - startedAt > 10000) {
                 announced = true;
@@ -971,12 +942,11 @@ export async function ensureServer(cfg) {
                 const props = await fetch(`http://127.0.0.1:${port}/props`).then((r) => r.json()).catch(() => null);
                 const marker = (props && props.media_marker) || "";
                 if (!marker) throw new Error(tr("semantic.err_no_marker"));
-                // 记录真实监听进程号：spawnProcess 拿到的是 cmd 包装层，
+                // 记录真实监听进程号：启动命令拿到的是 cmd 包装层，
                 // 按监听者结束才是"精确结束这个 llama-server"（关窗/退出都靠它）
                 const listenPid = (await listenerPid(port)) || proc.pid;
                 ctx = {
                     port, marker,
-                    procId: proc.id,     // Neutralino 内部 id
                     pid: listenPid,      // 真实进程号，结束进程要用它
                     backendDir: cfg.backend.dir,
                     backend: cfg.backend.name,
@@ -991,7 +961,8 @@ export async function ensureServer(cfg) {
                 return ctx;
             }
         }
-        // 超时但进程还活着：通常是模型加载慢或卡在显存分配上，stderr 里往往有线索
+        // 超时但进程还活着：通常是模型加载慢或卡在显存分配上，日志里往往有线索
+        await loadProcessLog();
         const alive = tr(curProcDead ? "semantic.state_proc_dead" : "semantic.state_proc_hung");
         throw new Error(tr("semantic.err_not_ready_timeout")
             .replace("{s}", String(HEALTH_WAIT_MS / 1000)).replace("{state}", alive)
@@ -1179,7 +1150,7 @@ export async function shutdownServer() {
         pushLog("后端由其它窗口拉起，保留运行");
         return;
     }
-    const target = owned.pid || owned.procId;
+    const target = owned.pid;
     if (await killPid(target)) {
         pushLog(`已结束后端 PID ${target}`);
         await clearRecord();

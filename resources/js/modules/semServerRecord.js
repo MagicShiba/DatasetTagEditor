@@ -12,7 +12,7 @@
 //
 // 记录文件：{应用根}/cache/semantic/server.json
 
-import { createDirectory, removeFile, writeTextFile } from "./api.js";
+import { createDirectory, removeFile, writeTextFile, execCommandCapture } from "./api.js";
 import { appRoot } from "./utils.js";
 
 const EXE = "llama-server.exe";
@@ -36,32 +36,42 @@ export async function readRecord() {
 }
 
 export async function writeRecord(rec) {
-    // 目录已存在时 createDirectory 会抛 DIRCRER，不能让它挡住写文件
-    try { await createDirectory(recordDir()); } catch (e) { /* 已存在 */ }
+    // 建目录失败不挡住写文件，写失败由 writeTextFile 返回并提示
+    await createDirectory(recordDir()).catch(() => {});
     const ok = await writeTextFile(recordPath(), JSON.stringify(rec));
     if (!ok) console.warn("[semServer] 后端记录写入失败，退出时可能无法自动结束后端");
     return ok;
 }
 
 export async function clearRecord() {
-    try { await removeFile(recordPath()); } catch (e) { /* 本来就没有 */ }
+    await removeFile(recordPath());
 }
 
 /**
  * 查某个 PID 的映像名（小写）。进程不存在、或 PID 已被复用成别的程序时返回空串。
+ * 命令本身失败/超时返回 null（与"确认不存在"区分开）。
  * 用 tasklist 的 CSV 输出，第一列就是映像名，中文系统的提示行不会被误匹配。
  */
-export async function pidName(pid) {
+async function queryPidName(pid) {
     const n = Number(pid) || 0;
     if (!n) return "";
     try {
-        const res = await Neutralino.os.execCommand(`tasklist /FI "PID eq ${n}" /FO CSV /NH`, { cwd: "." });
-        for (const line of String(res.stdOut || "").split(/\r?\n/)) {
+        // 异步执行，避免 tasklist 期间堵住 Neutralino 单线程服务端（顶栏拖动会排队）
+        const out = await execCommandCapture(`tasklist /FI "PID eq ${n}" /FO CSV /NH`, { cwd: ".", timeoutMs: 10000 });
+        if (out === null) return null;
+        for (const line of out.split(/\r?\n/)) {
             const m = line.match(/^"([^"]+?\.exe)","(\d+)"/i);
             if (m && Number(m[2]) === n) return m[1].toLowerCase();
         }
-    } catch (e) { /* 取不到就当不存在 */ }
-    return "";
+        return "";
+    } catch (e) {
+        return null;
+    }
+}
+
+/** 查某个 PID 的映像名（小写）；查不到或查询失败都返回空串 */
+export async function pidName(pid) {
+    return (await queryPidName(pid)) || "";
 }
 
 /** 端口上处于 LISTENING 的进程号（netstat 输出全 ASCII，不受系统语言影响） */
@@ -81,8 +91,8 @@ export async function listeners(ports = []) {
     const out = {};
     if (!want.size) return out;
     try {
-        const res = await Neutralino.os.execCommand("netstat -ano -p TCP", { cwd: "." });
-        for (const line of String(res.stdOut || "").split(/\r?\n/)) {
+        const text = await execCommandCapture("netstat -ano -p TCP", { cwd: ".", timeoutMs: 15000 });
+        for (const line of String(text || "").split(/\r?\n/)) {
             if (!/LISTENING/i.test(line)) continue;
             const cols = line.trim().split(/\s+/);
             const pid = Number(cols[cols.length - 1]);
@@ -100,16 +110,15 @@ export async function listeners(ports = []) {
 /**
  * 精确结束一个 PID（含其子进程），返回"这个进程现在确实不在了"。
  * taskkill 对"进程已不存在"返回 128、拒绝访问返回 5，都不能当成成功；
- * 拿不到结论时按映像名复核一次（PID 已被复用成别的程序也算没杀掉）。
+ * 不管 taskkill 的退出码，一律按映像名复核一次（PID 已被复用成别的程序也算没杀掉）。
+ * taskkill 走异步执行，不堵 Neutralino 服务端。
  */
 export async function killPid(pid) {
     const n = Number(pid) || 0;
     if (!n) return false;
-    try {
-        const res = await Neutralino.os.execCommand(`taskkill /PID ${n} /T /F`, { cwd: "." });
-        if (Number(res && res.exitCode) === 0) return true;
-    } catch (e) { /* 退回按映像名复核 */ }
-    return !(await pidName(n));
+    await execCommandCapture(`taskkill /PID ${n} /T /F`, { cwd: ".", timeoutMs: 10000 });
+    // 只有确认已经查不到（而不是查询超时）才算结束成功
+    return (await queryPidName(n)) === "";
 }
 
 /**
@@ -121,15 +130,16 @@ export async function killRecordedServer() {
     const rec = await readRecord();
     if (!rec) return false;
     // 先按记录里的 PID 找，找不到再按端口找回真实监听者
-    let pid = (await pidName(rec.pid)) === EXE ? rec.pid : 0;
+    const recName = await queryPidName(rec.pid);
+    let pid = recName === EXE ? rec.pid : 0;
     if (!pid) {
         const byPort = await listenerPid(rec.port);
-        if (byPort && (await pidName(byPort)) === EXE) pid = byPort;
+        if (byPort && (await queryPidName(byPort)) === EXE) pid = byPort;
     }
-    const killed = pid ? await killPid(pid) : false;
-    if (killed) { await clearRecord(); return true; }
+    if (pid && await killPid(pid)) { await clearRecord(); return true; }
     // 没杀掉说明进程可能还在（拒绝访问/被别的窗口占着），保留记录；
-    // 彻底找不到（PID 和端口都没有 llama-server）就把记录清掉，免得每次启动都白查一遍
-    if (!pid && !(await pidName(rec.pid))) await clearRecord();
+    // 确认 PID 已不存在且端口上也没找到 llama-server 才清记录，免得每次启动都白查一遍
+    // （查询失败/超时得到 null，不能当成"已不存在"）
+    if (!pid && recName === "") await clearRecord();
     return false;
 }
