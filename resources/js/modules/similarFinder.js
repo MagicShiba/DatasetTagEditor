@@ -85,6 +85,7 @@ const state = {
     cached: 0,              // 上次扫描命中的缓存张数（只用于摘要显示）
     encoded: 0,             // 语义模式下本次新编的向量张数
     view: "grid",           // 结果显示方式：grid 缩略图 / list 列表
+    autoPickRule: "all",    // 合并按钮当前规则：all=全选重复项 / newest / oldest / largest / smallest
 };
 
 // ---------------------------------------------------------------- 小工具
@@ -1165,12 +1166,13 @@ function refreshSummary() {
     const hasSel = selCount > 0;
     const del = $("sf_delete");
     del.disabled = !hasSel || state.scanning || state.deleting;
-    del.textContent = hasSel
-        ? F("delete_selected_n").replace("{n}", String(selCount)).replace("{size}", fmtBytes(selBytes))
-        : F("delete_selected");
+    // 选中数量与大小已在摘要里显示，按钮只留动作名，避免重复
+    del.textContent = F("delete_selected");
     $("sf_clear_sel").disabled = !hasSel;
-    $("sf_select_all").disabled = state.scanning || !state.groups.length;
-    $("sf_auto_pick").disabled = state.scanning || !state.groups.length;
+    const pickDisabled = state.scanning || state.deleting || !state.groups.length;
+    $("sf_pick_main").disabled = pickDisabled;
+    $("sf_pick_arrow").disabled = pickDisabled;
+    if (pickDisabled) closePickMenu();
 }
 
 // 保护状态是硬约束；要删除必须先取消目录保护并重新扫描。
@@ -1239,8 +1241,8 @@ function pickKeepItem(items, rule) {
     return best;
 }
 
-// 按策略选择：每组留一张，其余勾选。之前“全选重复项”勾上的保留项会被取消，
-// 否则保留的那张也会一起被删。返回 { added, removed } 供提示用。
+// 按规则选择：每组保留一张（受保护项不参与），其余可删项全部勾选。
+// 候选包括后端默认标成 keep 的项，否则切换规则时旧保留项会残留未勾选，导致一组留下两张。
 function autoSelectByStrategy(strategy) {
     const rule = AUTO_KEEP_RULE[strategy];
     if (!rule) return { added: 0, removed: 0 };
@@ -1250,17 +1252,18 @@ function autoSelectByStrategy(strategy) {
     for (const g of state.groups) {
         if (!groupShown(g)) continue;
         const items = visibleItems(g);
-        const dup = items.filter(canAutoDelete);
-        if (!dup.length) continue;
+        const candidates = items.filter((it) => it.role !== "protected");
+        if (!candidates.length) continue;
 
-        // 组内有受保护文件时它本身就是保留项，不必再按策略挑（其余 dup 都该删）
-        const keep = items.some((it) => it.role === "protected") ? null : pickKeepItem(items, rule);
-        for (const it of dup) {
-            if (it === keep) {
-                if (state.selected.delete(it.id)) removed++;
-                continue;
+        // 组内有受保护文件时它本身就是保留项，不必再按策略挑（其余非保护项都该删）
+        const keep = items.some((it) => it.role === "protected") ? null : pickKeepItem(candidates, rule);
+        for (const it of candidates) {
+            const shouldSelect = it !== keep;
+            if (shouldSelect) {
+                if (!state.selected.has(it.id)) { state.selected.add(it.id); added++; }
+            } else if (state.selected.delete(it.id)) {
+                removed++;
             }
-            if (!state.selected.has(it.id)) { state.selected.add(it.id); added++; }
         }
     }
     if (added || removed) syncSelectionUI();
@@ -1403,6 +1406,89 @@ function syncViewUI() {
     });
 }
 
+// ---------------------------------------------------------------- 按规则选中
+
+const PICK_RULE_KEYS = {
+    all: "select_all",
+    newest: "auto_newest",
+    oldest: "auto_oldest",
+    largest: "auto_largest",
+    smallest: "auto_smallest",
+};
+
+// 把当前规则同步到主按钮文案和菜单高亮
+function syncPickUI() {
+    const rule = PICK_RULE_KEYS[state.autoPickRule] ? state.autoPickRule : "all";
+    state.autoPickRule = rule;
+    const key = PICK_RULE_KEYS[rule];
+    const label = $("sf_pick_label");
+    label.dataset.i18n = "similar." + key;
+    label.textContent = F(key);
+    $("sf_pick_list").querySelectorAll(".sf-pick-option").forEach((btn) => {
+        const active = btn.dataset.rule === rule;
+        btn.classList.toggle("active", active);
+        btn.setAttribute("aria-checked", String(active));
+    });
+}
+
+function closePickMenu() {
+    const menu = $("sf_pick_list");
+    const arrow = $("sf_pick_arrow");
+    if (!menu || menu.hidden) return;
+    menu.hidden = true;
+    if (arrow) arrow.setAttribute("aria-expanded", "false");
+}
+
+// 点击主按钮/菜单项时执行当前规则
+function applyPickRule() {
+    if (state.scanning || state.deleting || !state.groups.length) return;
+    const rule = state.autoPickRule;
+    if (rule === "all") {
+        const n = selectDuplicates();
+        toast(n ? F("auto_selected_n").replace("{n}", String(n)) : F("auto_none"), "info");
+        return;
+    }
+    const { added, removed } = autoSelectByStrategy(rule);
+    const label = F(PICK_RULE_KEYS[rule]);
+    if (!added && !removed) {
+        toast(F("auto_nothing").replace("{label}", label), "info");
+        return;
+    }
+    const parts = [];
+    if (added) parts.push(F("auto_added").replace("{n}", String(added)));
+    if (removed) parts.push(F("auto_removed").replace("{n}", String(removed)));
+    toast(F("auto_done").replace("{label}", label).replace("{parts}", parts.join(F("auto_join"))), "info");
+}
+
+function bindPickMenu() {
+    $("sf_pick_main").addEventListener("click", () => {
+        closePickMenu();
+        applyPickRule();
+    });
+    $("sf_pick_arrow").addEventListener("click", () => {
+        const menu = $("sf_pick_list");
+        if (!menu.hidden) { closePickMenu(); return; }
+        menu.hidden = false;
+        $("sf_pick_arrow").setAttribute("aria-expanded", "true");
+    });
+    $("sf_pick_list").addEventListener("click", (e) => {
+        const btn = e.target.closest(".sf-pick-option");
+        if (!btn) return;
+        state.autoPickRule = PICK_RULE_KEYS[btn.dataset.rule] ? btn.dataset.rule : "all";
+        syncPickUI();
+        closePickMenu();
+        applyPickRule();
+    });
+    // 点菜单外或按 Esc 收起
+    document.addEventListener("click", (e) => {
+        if (!e.target.closest("#sf_pick_menu")) closePickMenu();
+    });
+    document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") closePickMenu();
+    });
+    syncPickUI();
+}
+
 // ---------------------------------------------------------------- 初始化
 
 function bindUI() {
@@ -1506,27 +1592,7 @@ function bindUI() {
     });
 
     $("sf_groups").addEventListener("change", onCheckChange);
-    $("sf_select_all").addEventListener("click", () => {
-        const n = selectDuplicates();
-        toast(n ? F("auto_selected_n").replace("{n}", String(n)) : F("auto_none"), "info");
-    });
-    // 自动选择：选完立刻复位成占位项，下次还能再选同一个策略重算
-    const autoPick = $("sf_auto_pick");
-    autoPick.addEventListener("change", () => {
-        const strategy = autoPick.value;
-        const label = autoPick.selectedOptions[0].textContent;   // 复位前先取提示文案
-        autoPick.value = "";
-        if (!strategy) return;
-        const { added, removed } = autoSelectByStrategy(strategy);
-        if (!added && !removed) {
-            toast(F("auto_nothing").replace("{label}", label), "info");
-            return;
-        }
-        const parts = [];
-        if (added) parts.push(F("auto_added").replace("{n}", String(added)));
-        if (removed) parts.push(F("auto_removed").replace("{n}", String(removed)));
-        toast(F("auto_done").replace("{label}", label).replace("{parts}", parts.join(F("auto_join"))), "info");
-    });
+    bindPickMenu();
     $("sf_clear_sel").addEventListener("click", () => {
         state.selected.clear();
         syncSelectionUI();

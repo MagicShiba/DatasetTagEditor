@@ -179,15 +179,28 @@
                             data-i18n-title="similar.view_list_title" title="列表：显示文件名、路径、尺寸与大小">列表</button>
                 </div>
                 <div class="sf-toolbar-actions">
-                    <select class="sf-select sf-auto-pick" id="sf_auto_pick" disabled
-                            data-i18n-title="similar.auto_pick_title" title="每组只保留一张（符合条件的那张），其余可删项自动勾选；受保护文件不受影响">
-                        <option value="" data-i18n="similar.auto_pick">自动选择…</option>
-                        <option value="newest" data-i18n="similar.auto_newest">保留最新</option>
-                        <option value="oldest" data-i18n="similar.auto_oldest">保留最旧</option>
-                        <option value="largest" data-i18n="similar.auto_largest">保留最大</option>
-                        <option value="smallest" data-i18n="similar.auto_smallest">保留最小</option>
-                    </select>
-                    <button class="btn compact" id="sf_select_all" disabled data-i18n="similar.select_all">全选重复项</button>
+                    <!-- 合并后的“按规则选中”：左侧按当前规则执行，右侧箭头展开规则菜单 -->
+                    <div class="sf-pick-menu" id="sf_pick_menu">
+                        <button type="button" class="btn compact sf-pick-main" id="sf_pick_main" disabled
+                                data-i18n-title="similar.auto_pick_title" title="选择每组要保留的一张，其余可删项自动勾选；受保护文件不受影响">
+                            <span id="sf_pick_label" data-i18n="similar.select_all">全选重复项</span>
+                        </button>
+                        <button type="button" class="btn compact sf-pick-arrow" id="sf_pick_arrow" disabled
+                                data-i18n-title="similar.pick_rule" data-i18n-aria-label="similar.pick_rule"
+                                title="选择规则" aria-label="选择规则" aria-haspopup="menu" aria-expanded="false">▾</button>
+                        <div class="sf-pick-list" id="sf_pick_list" role="menu" hidden>
+                            <button type="button" class="sf-pick-option active" role="menuitemradio" aria-checked="true"
+                                    data-rule="all" data-i18n="similar.select_all">全选重复项</button>
+                            <button type="button" class="sf-pick-option" role="menuitemradio" aria-checked="false"
+                                    data-rule="newest" data-i18n="similar.auto_newest">选择最新</button>
+                            <button type="button" class="sf-pick-option" role="menuitemradio" aria-checked="false"
+                                    data-rule="oldest" data-i18n="similar.auto_oldest">选择最旧</button>
+                            <button type="button" class="sf-pick-option" role="menuitemradio" aria-checked="false"
+                                    data-rule="largest" data-i18n="similar.auto_largest">选择最大</button>
+                            <button type="button" class="sf-pick-option" role="menuitemradio" aria-checked="false"
+                                    data-rule="smallest" data-i18n="similar.auto_smallest">选择最小</button>
+                        </div>
+                    </div>
                     <button class="btn compact" id="sf_clear_sel" disabled data-i18n="similar.clear_sel">清除选择</button>
                     <button class="btn danger compact" id="sf_delete" disabled data-i18n="similar.delete_selected"
                             data-i18n-title="similar.delete_selected_title" title="删除到系统回收站，可还原">删除选中</button>

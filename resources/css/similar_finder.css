@@ -358,13 +358,52 @@
     flex: 0 0 auto;
 }
 
-/* 工具栏里的“自动选择”下拉：动作菜单性质，宽度按内容；高度对齐旁边的 compact 按钮 */
-.sf-auto-pick {
-    width: auto;
+/* 工具栏“按规则选中”：左侧执行当前规则，右侧箭头展开规则菜单 */
+.sf-pick-menu {
+    position: relative;
+    display: flex;
     flex: 0 0 auto;
-    height: 24px;
-    padding: 0 4px;
+}
+.sf-pick-main {
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+}
+.sf-pick-arrow {
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+    margin-left: -1px;
+    padding: 2px 5px;
+}
+.sf-pick-list {
+    position: absolute;
+    top: calc(100% + 2px);
+    right: 0;
+    z-index: 20;
+    min-width: 110px;
+    display: flex;
+    flex-direction: column;
+    padding: 3px;
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+}
+.sf-pick-list[hidden] { display: none; }
+.sf-pick-option {
+    border: 0;
+    border-radius: 3px;
+    background: transparent;
+    color: var(--text);
+    text-align: left;
+    padding: 4px 8px;
     font-size: 12px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+.sf-pick-option:hover { background: var(--hover-bg); }
+.sf-pick-option.active {
+    color: var(--accent);
+    background: var(--accent-soft);
 }
 
 .sf-progress {
