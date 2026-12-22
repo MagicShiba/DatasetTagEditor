@@ -1458,11 +1458,13 @@ function bindUI() {
         saveState();
     });
     // 四项判定条件：勾选=参与，滑块与数字框双向同步
-    document.querySelectorAll(".sf-th-row").forEach((row) => {
+    // 注意只取哈希区块里的行：语义区块也用了 sf-th-row 样式，但它没有 data-key 和开关
+    document.querySelectorAll("#sf_hash_block .sf-th-row").forEach((row) => {
         const k = row.dataset.key;
         const onBox = row.querySelector(".sf-th-on");
         const range = row.querySelector(".sf-th-range");
         const num = row.querySelector(".sf-th-num");
+        if (!k || !onBox || !range || !num) return;
         onBox.addEventListener("change", () => {
             state.th[k].on = onBox.checked;
             updateModeUI();
