@@ -19,6 +19,7 @@ class App {
         this.galleryPaths = []; // 当前画廊显示的路径（已排序）
         this.galleryState = {}; // key -> text
         this.galleryMultiSelected = new Set(); // Ctrl 多选选中的路径
+        this.gallerySelectionAnchor = ""; // Shift 范围选择的锚点（上一次非 Shift 点击的路径）
 
         // 画廊排序方式：key 为 name/resolution/mtime，dir 为 1（升序）或 -1（降序）
         this.gallerySort = { key: "name", dir: 1 };

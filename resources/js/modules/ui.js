@@ -98,6 +98,7 @@ function resetSelection() {
     app.gallerySelectedIndex = -1;
     app.gallerySelectedPath = "";
     app.galleryMultiSelected.clear();
+    app.gallerySelectionAnchor = "";
     syncRenameSelectionHighlight();
 }
 
@@ -349,8 +350,24 @@ function initPreviewZoom() {
 
 // 画廊选择（切换图像时检测未保存修改）
 async function onGallerySelect(idx, path, e) {
-    // Ctrl/Meta 点击：仅切换多选状态，不切换预览/编辑（避免未保存修改弹窗打断多选）
+    // Shift 点击：从锚点到当前项范围多选，不切换预览/编辑（避免未保存修改弹窗打断多选）
+    if (e && e.shiftKey) {
+        const paths = app.galleryPaths || [];
+        let anchorIdx = paths.indexOf(app.gallerySelectionAnchor);
+        if (anchorIdx < 0) anchorIdx = paths.indexOf(app.gallerySelectedPath);
+        if (anchorIdx < 0) anchorIdx = idx;
+        const from = Math.min(anchorIdx, idx);
+        const to = Math.max(anchorIdx, idx);
+        app.galleryMultiSelected.clear();
+        for (let i = from; i <= to; i++) {
+            if (paths[i]) app.galleryMultiSelected.add(paths[i]);
+        }
+        syncGallerySelectionHighlight();
+        return;
+    }
+    // Ctrl/Meta 点击：逐个切换多选状态，不切换预览/编辑（避免未保存修改弹窗打断多选）
     if (e && (e.ctrlKey || e.metaKey)) {
+        app.gallerySelectionAnchor = path;
         if (app.galleryMultiSelected.has(path)) {
             app.galleryMultiSelected.delete(path);
         } else {
@@ -359,7 +376,8 @@ async function onGallerySelect(idx, path, e) {
         syncGallerySelectionHighlight();
         return;
     }
-    // 普通点击：清空多选，恢复单选
+    // 普通点击：清空多选，恢复单选，并更新范围选择锚点
+    app.gallerySelectionAnchor = path;
     if (app.galleryMultiSelected.size > 0) {
         app.galleryMultiSelected.clear();
     }
@@ -927,6 +945,7 @@ async function doLoadDataset() {
     // 清空上一轮的反推队列与画廊多选
     resetLlmReverse();
     app.galleryMultiSelected.clear();
+    app.gallerySelectionAnchor = "";
 
     const dir = document.getElementById("tb_img_directory").value.trim();
     const captionExt = document.getElementById("tb_caption_file_ext").value.trim() || ".txt";
@@ -3691,8 +3710,10 @@ function updateSrSelectedTags() {
 
 let renamePaths = [];
 let renameDeleteSet = new Set();
-// Shift 多选集合：为空时「自动重命名」作用于整个列表
+// 范围/逐个多选集合：为空时「自动重命名」作用于整个列表
 let renameSelectedSet = new Set();
+// Shift 范围选择的锚点（上一次非 Shift 点击的行路径）
+let renameSelectionAnchor = "";
 // 路径 -> 表格行元素，避免用属性选择器拼接含反斜杠/引号的路径
 let renameRows = new Map();
 // LLM 批量重命名是否正在运行（运行期间禁止重复触发）
@@ -3733,6 +3754,7 @@ async function populateRename() {
     renamePaths = await sortGalleryPaths(app.dte.getImgPathList());
     renameDeleteSet = new Set();
     renameSelectedSet = new Set();
+    renameSelectionAnchor = "";
     renameRows = new Map();
     // 未启用 LLM 自动重命名时隐藏标题行的按钮
     const llmBtn = document.getElementById("btn_llm_rename");
@@ -3746,14 +3768,33 @@ async function populateRename() {
     renamePaths.forEach((path) => {
         const tr = document.createElement("tr");
         renameRows.set(path, tr);
-        // 行点击：Shift+点击加入/移出多选，单独点击清除全部选中
+        // 行点击：Shift+点击从锚点到当前行范围多选，Ctrl+点击逐个切换选中，
+        // 单独点击清除全部选中（恢复作用于整个列表）
         // 点在输入框 / 按钮上时不改变选中，避免编辑文件名时误清空
         tr.addEventListener("click", (e) => {
             if (e.target.closest("input, textarea, button")) return;
+            const idx = renamePaths.indexOf(path);
             if (e.shiftKey) {
+                // 范围选择：从锚点到当前行，锚点无效时以当前行作为起点
+                let anchorIdx = renamePaths.indexOf(renameSelectionAnchor);
+                if (anchorIdx < 0) anchorIdx = idx;
+                const from = Math.min(anchorIdx, idx);
+                const to = Math.max(anchorIdx, idx);
+                renameSelectedSet = new Set();
+                for (let i = from; i <= to; i++) {
+                    if (renamePaths[i]) renameSelectedSet.add(renamePaths[i]);
+                }
+            } else if (e.ctrlKey || e.metaKey) {
+                // 逐个选择：切换当前行的选中状态并更新锚点
+                // 从无选择状态开始 Ctrl 多选时，保留当前焦点行，避免把它丢弃
+                if (renameSelectedSet.size === 0 && renameSelectionAnchor && renameSelectionAnchor !== path) {
+                    renameSelectedSet.add(renameSelectionAnchor);
+                }
+                renameSelectionAnchor = path;
                 if (renameSelectedSet.has(path)) renameSelectedSet.delete(path);
                 else renameSelectedSet.add(path);
             } else {
+                renameSelectionAnchor = path;
                 renameSelectedSet.clear();
             }
             syncRenameSelectionUI();
@@ -6211,6 +6252,7 @@ export async function setupUI() {
                 }
                 app.galleryPaths = app.galleryPaths.map(p => p === oldPath ? newPath : p);
                 if (app.gallerySelectedPath === oldPath) app.gallerySelectedPath = newPath;
+                if (app.gallerySelectionAnchor === oldPath) app.gallerySelectionAnchor = newPath;
                 for (const set of [app.galleryMultiSelected, app.tmpSelection]) {
                     if (set.delete(oldPath)) set.add(newPath);
                 }
