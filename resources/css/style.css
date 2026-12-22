@@ -1132,6 +1132,15 @@ input[type="radio"] {
   color: var(--text);
 }
 
+/* 缓存目录路径文本：可选中复制，长路径自动换行 */
+.cache-path-text {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text);
+  word-break: break-all;
+  user-select: text;
+}
+
 /* ============ 编辑选中图像 ============ */
 
 .caption-display {

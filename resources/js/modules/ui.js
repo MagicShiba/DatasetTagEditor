@@ -7,7 +7,7 @@ import { PathFilter, FilterMode, FilterLogic, SortBy, SortOrder, joinTagsWithSep
 import { TagFilterState } from "./tagfilter_state.js";
 import * as api from "./api.js";
 import * as thumbs from "./thumbnails.js";
-import { normalizePath, getStem, getExtension, getImageMime, withSuffix, getBasename, getDirname, formatAspectRatio, floorToMultiple, splitCaption, splitCaptionWithSepts, setTagSeparators, normalizeSepSpaces, expandJsonInText, compressJsonInText } from "./utils.js";
+import { normalizePath, getStem, getExtension, getImageMime, withSuffix, getBasename, getDirname, formatAspectRatio, formatBytes, floorToMultiple, splitCaption, splitCaptionWithSepts, setTagSeparators, normalizeSepSpaces, expandJsonInText, compressJsonInText } from "./utils.js";
 import { parseRules, applyHighlight, escapeHtml } from "./highlight.js";
 import { initAutocomplete, loadAutocompleteData, bindAutocomplete } from "./autocomplete.js";
 import * as llm from "./llm.js";
@@ -4720,6 +4720,9 @@ function buildSettingsGrid() {
     addSection("image_tool", "settings.image_tool_group",
         renderSettingsControl("image_tool_common_sizes"));
 
+    // 缓存清理：显示自动识别的 Neutralino WebView 缓存目录，支持打开与清理
+    addSection("cache", "settings.cache_group", ...buildNeutralinoCacheGroup());
+
     // 默认高亮第一个分组
     if (nav && nav.firstElementChild) nav.firstElementChild.classList.add("selected");
 }
@@ -5188,6 +5191,78 @@ function renderSettingsRow(name) {
     const input = createSettingsInput(name, value);
     row.append(input, label);
     return row;
+}
+
+// 构建设置页"缓存清理"分组：显示自动识别的 Neutralino 缓存路径，提供清理按钮
+function buildNeutralinoCacheGroup() {
+    const field = document.createElement("div");
+    field.className = "field";
+    const label = document.createElement("label");
+    label.className = "field-label";
+    label.textContent = t("settings.neutralino_cache_path");
+    field.appendChild(label);
+
+    let cacheDir = "";
+    const pathText = document.createElement("div");
+    pathText.className = "cache-path-text";
+    pathText.textContent = t("settings.neutralino_cache_detecting");
+    field.appendChild(pathText);
+
+    const status = document.createElement("span");
+    status.className = "cache-status";
+    status.hidden = true;
+
+    const clearBtn = makeCardBtn(t("settings.neutralino_cache_clear"), "btn", async () => {
+        if (!cacheDir) return;
+        clearBtn.disabled = true;
+        status.hidden = false;
+        status.textContent = t("settings.neutralino_cache_clearing");
+        try {
+            const stats = await api.clearDirectoryContents(cacheDir);
+            const size = formatBytes(stats.bytes);
+            if (stats.remaining > 0) {
+                let pid = 0;
+                try { pid = await Neutralino.app.getProcessId(); } catch (e) { }
+                const scheduled = await api.scheduleDeleteOnExit(cacheDir, pid);
+                status.textContent = scheduled
+                    ? tf("settings.neutralino_cache_scheduled", { n: stats.removed, size })
+                    : tf("settings.neutralino_cache_partial", { n: stats.removed, size, remain: stats.remaining });
+            } else if (stats.removed > 0) {
+                status.textContent = tf("settings.neutralino_cache_cleared", { n: stats.removed, size });
+            } else {
+                status.textContent = t("settings.neutralino_cache_empty");
+            }
+        } catch (e) {
+            status.textContent = tf("settings.neutralino_cache_failed", { msg: String(e && e.message || e) });
+        }
+        clearBtn.disabled = false;
+    });
+    clearBtn.disabled = true;
+
+    const actionRow = document.createElement("div");
+    actionRow.className = "row";
+    actionRow.append(clearBtn, status);
+    field.appendChild(actionRow);
+
+    // 异步识别路径（设置窗口可能在识别完成前已关闭，节点仍可安全更新）
+    (async () => {
+        cacheDir = await api.getNeutralinoCacheDir();
+        if (!cacheDir) {
+            pathText.textContent = t("settings.neutralino_cache_not_found");
+            return;
+        }
+        const display = (window.NL_OS || "") === "Windows" ? cacheDir.replace(/\//g, "\\") : cacheDir;
+        pathText.textContent = display;
+        pathText.title = display;
+        const exists = await api.pathExists(cacheDir);
+        clearBtn.disabled = !exists;
+        if (!exists) {
+            status.hidden = false;
+            status.textContent = t("settings.neutralino_cache_missing");
+        }
+    })();
+
+    return [field];
 }
 
 // 清除缩略图缓存：按钮与结果文本同行（重建设置页时随之重建，无需保留 DOM 节点）

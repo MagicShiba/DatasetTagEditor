@@ -388,6 +388,121 @@ export async function trashItem(p) {
     }
 }
 
+// 自动识别 Neutralinojs（WebView2）在用户目录下产生的缓存目录
+// Windows 下为 %APPDATA%\<当前程序文件名>\（内含 EBWebView），路径由运行时动态拼接
+export async function getNeutralinoCacheDir() {
+    const os = window.NL_OS || "";
+    if (os !== "Windows") return "";
+    let appData = "";
+    try { appData = await Neutralino.os.getEnv("APPDATA"); } catch (e) { }
+    if (!appData) {
+        try { appData = await Neutralino.os.getPath("config"); } catch (e) { }
+    }
+    if (!appData) return "";
+
+    // 程序文件名：NL_ARGS[0] 通常为可执行文件路径，取其文件名
+    let exeName = "";
+    const args = Array.isArray(window.NL_ARGS) ? window.NL_ARGS : [];
+    const arg0 = String(args[0] || "").replace(/^"|"$/g, "").replace(/\\/g, "/");
+    if (arg0 && !arg0.startsWith("--")) exeName = arg0.split("/").pop() || "";
+
+    const exact = exeName ? normalizePath(`${appData}/${exeName}`) : "";
+    if (exact && await pathExists(exact)) return exact;
+
+    // 兜底：在 %APPDATA% 中查找包含 EBWebView 的本程序缓存目录
+    const entries = await readDirSafe(appData);
+    let fallback = "";
+    for (const entry of entries) {
+        if (entry.type !== "DIRECTORY") continue;
+        const name = entry.entry;
+        const full = normalizePath(`${appData}/${name}`);
+        if (exeName && name.toLowerCase() === exeName.toLowerCase()) return full;
+        if (!fallback && /dataset-tag-editor/i.test(name) && await pathExists(`${full}/EBWebView`)) {
+            fallback = full;
+        }
+    }
+    if (fallback) return fallback;
+    // 目录尚未创建时也返回按程序名推导出的预期路径，便于界面显示
+    return exact;
+}
+
+// 递归清空目录内容（当前被占用的文件跳过），返回 { removed, remaining, bytes }
+export async function clearDirectoryContents(dir) {
+    const root = normalizePath(dir);
+    const stats = { removed: 0, remaining: 0, bytes: 0 };
+
+    async function walk(current) {
+        let entries;
+        try {
+            entries = await Neutralino.filesystem.readDirectory(current);
+        } catch (e) {
+            return 1;
+        }
+        let remaining = 0;
+        for (const entry of entries) {
+            const abs = normalizePath(`${current}/${entry.entry}`);
+            if (entry.type === "DIRECTORY") {
+                const subRemaining = await walk(abs);
+                if (subRemaining === 0) {
+                    try { await Neutralino.filesystem.remove(abs); }
+                    catch (e) { remaining++; }
+                } else {
+                    remaining += subRemaining;
+                }
+            } else {
+                let size = 0;
+                try {
+                    const st = await Neutralino.filesystem.getStats(abs);
+                    size = Number(st && st.size) || 0;
+                } catch (e) { }
+                try {
+                    await Neutralino.filesystem.remove(abs);
+                    stats.removed++;
+                    stats.bytes += size;
+                } catch (e) {
+                    remaining++;
+                }
+            }
+        }
+        return remaining;
+    }
+
+    stats.remaining = await walk(root);
+    // 不删除正在运行中的根目录本身，避免 WebView 运行期异常；退出后如需彻底移除由调用方另行安排
+    return stats;
+}
+
+// 将 PowerShell 脚本编码为 UTF-16LE Base64，避免命令行中的路径/引号转义问题
+function encodePowerShell(script) {
+    const bytes = [];
+    for (let i = 0; i < script.length; i++) {
+        const code = script.charCodeAt(i);
+        bytes.push(code & 0xff, (code >> 8) & 0xff);
+    }
+    let binary = "";
+    for (const b of bytes) binary += String.fromCharCode(b);
+    return btoa(binary);
+}
+
+// 程序退出后自动删除缓存目录（用于清理当前被 WebView 占用的剩余文件）
+export async function scheduleDeleteOnExit(dir, pid) {
+    const os = window.NL_OS || "";
+    if (os !== "Windows" || !dir || !pid) return false;
+    const winPath = String(dir).replace(/\//g, "\\").replace(/'/g, "''");
+    const script = `$target = '${winPath}'; ` +
+        `while (Get-Process -Id ${Number(pid)} -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 500 }; ` +
+        `for ($i = 0; $i -lt 20; $i++) { ` +
+        `Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction SilentlyContinue; ` +
+        `if (-not (Test-Path -LiteralPath $target)) { break }; ` +
+        `Start-Sleep -Milliseconds 500 }`;
+    try {
+        await Neutralino.os.spawnProcess(`powershell -NoProfile -WindowStyle Hidden -EncodedCommand ${encodePowerShell(script)}`);
+        return true;
+    } catch (e) {
+        return false;
+    }
+}
+
 // 显示文件夹选择对话框
 export async function showFolderDialog(title, defaultPath) {
     try {
